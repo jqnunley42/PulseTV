@@ -104,3 +104,17 @@ During first real-device testing on a Pixel 11 Pro Fold against two LAN TVs (`19
   4. Populated `RemoteDeviceInfo.model`/`vendor` (`Build.MODEL`/`Build.MANUFACTURER`) and normalized bare package names in `TvRemoteSession.launchAppLink` to `market://launch?id=<pkg>`.
   5. Added `CoroutineExceptionHandler` on `PulseTvApplication.appScope` and `TvRemoteCoordinator` default scope, guarded `ClientIdentityProvider` and `PairingController`, and added BouncyCastle ASN.1/cert/operator R8 keep rules.
 - **Updated Verification:** `104/104` unit tests passing (`:core:protocol` 37, `:core:adb` 25, `:core:data` 10, `:core:network` 15, `:app` 17), `ktlintCheck` PASS, `detekt` PASS, `lintDebug` 0 errors, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` DEX occurrences `0`, `Log.v/d/i` call sites `0`, unsigned release APK `8.7M` (SHA-256 `eaba3e7dff05a4128ae471ad36f2250b6c31c922503e84dbac68c0ac0e6671ef`).
+
+---
+
+## 7. Post-Field-Test Hotfix #2 Addendum (Main-Thread Socket I/O Guard)
+
+After Hotfix #1 resolved pairing on the Pixel 11 Pro Fold, tapping any remote control caused an immediate crash.
+
+- **Root Cause:** `RemoteViewModel` launches UI actions on `viewModelScope` (`Dispatchers.Main.immediate`) and Glance `PulseTvWidgetActionCallback` runs on `Dispatchers.Main`. `TvRemoteCoordinator` -> `TvRemoteSession.sendKey` / `launchAppLink` / `sendText` -> `writeMessage` wrote directly to `SSLSocket.outputStream` on the caller's thread without switching to `Dispatchers.IO`, throwing `android.os.NetworkOnMainThreadException` (a `RuntimeException` that bypassed `catch (IOException)`). Synchronous `SSLSocket.close()` from UI threads could similarly write Conscrypt TLS `close_notify` on Main.
+- **Fixes Applied:**
+  1. `TvRemoteSession.kt` & `TvTlsContextFactory.kt`: Switched `writeMessage` onto `withContext(ioDispatcher)`, offloaded all `close()` calls onto `scope.launch(ioDispatcher + NonCancellable)`, and added `RuntimeException` boundary guards in `sendCommandIfReady` and `closeQuietly`.
+  2. `TvRemoteCoordinator.kt`, `DiscoveryAndPairingControllers.kt`, `AdbSessionCoordinator.kt`: Enforced main-safety across all public `suspend` entry points via `withContext(ioDispatcher)` and offloaded pairing/ADB socket closes onto `ioDispatcher + NonCancellable`.
+  3. `RemoteViewModel.kt` & `PulseTvWidgetActionCallback.kt`: Added a `CoroutineExceptionHandler` for UI action launches and wrapped Glance `onAction` in `withContext(Dispatchers.IO)` with sanitized exception handling.
+- **Updated Verification:** `105/105` unit tests passing (including `TvRemoteSessionTest.executesAllOutboundWritesAndDisconnectOffMainCallerThread`), `ktlintCheck` PASS, `detekt` PASS, `lintDebug` 0 errors, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` DEX occurrences `0`, `Log.v/d/i` call sites `0`.
+

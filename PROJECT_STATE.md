@@ -99,3 +99,15 @@
   - `TvRemoteSessionTest`: `RemoteConfigure` `deviceModel`/`deviceVendor` assertions and `market://launch?id=` bare-package normalization.
   - `PairingControllerTest`: `GeneralSecurityException` and `IllegalStateException` in `clientIdentityProvider` transition cleanly to `PairingUiState.Failed` without uncaught coroutine exceptions.
 - **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`BUILD SUCCESSFUL in 4m 59s`, `104/104` unit tests passing, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` count `0`, `Log.v/d/i` count `0`, unsigned APK `8.7M`, SHA-256 `eaba3e7dff05a4128ae471ad36f2250b6c31c922503e84dbac68c0ac0e6671ef`).
+
+## Post-Field-Test Hotfix #2 (Control-Tap `NetworkOnMainThreadException` Crash)
+
+- **Root cause:** After pairing succeeded, tapping any remote control or widget button dispatched `TvRemoteCoordinator` -> `TvRemoteSession.sendKey/launchAppLink/sendText` -> `writeMessage` from `viewModelScope` (`Dispatchers.Main.immediate`) or Glance `onAction` (`Dispatchers.Main`), writing directly to `SSLSocket.outputStream` on the Android Main Thread and throwing `android.os.NetworkOnMainThreadException` (`RuntimeException`, bypassing `catch (IOException)`). Synchronous `SSLSocket.close()` from UI threads could also trigger Conscrypt TLS `close_notify` on Main.
+- **Fixes applied:**
+  - `TvRemoteSession.kt` & `TvTlsContextFactory.kt`: Wrapped `writeMessage` in `withContext(ioDispatcher)`, offloaded all `close()` calls to `scope.launch(ioDispatcher + NonCancellable)`, and added boundary `RuntimeException` guards in `sendCommandIfReady` and `closeQuietly`.
+  - `TvRemoteCoordinator.kt`, `DiscoveryAndPairingControllers.kt`, `AdbSessionCoordinator.kt`: Added `ioDispatcher: CoroutineDispatcher = Dispatchers.IO`, wrapped all `suspend` coordinator/ADB operations in `withContext(ioDispatcher)`, and offloaded pairing/ADB socket closes to `ioDispatcher + NonCancellable`.
+  - `RemoteViewModel.kt` & `PulseTvWidgetActionCallback.kt`: Added a `CoroutineExceptionHandler` on `RemoteViewModel` action launches and wrapped Glance `onAction` in `withContext(Dispatchers.IO)` with sanitized `IOException`/`RuntimeException` guards.
+- **Regression test added (`104 -> 105` total passing):**
+  - `TvRemoteSessionTest.executesAllOutboundWritesAndDisconnectOffMainCallerThread`: Uses a `BlockGuard`-style `SocketFactory` throwing on any main-thread `connect`, `OutputStream.write/flush/close`, or `Socket.close`, verifying `connectOnce`, `sendKey` (`SHORT`/`START_LONG`/`END_LONG`), `launchAppLink`, `sendText`, and `disconnect` execute with `0` main-thread violations.
+- **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`105/105` unit tests passing, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` count `0`, `Log.v/d/i` count `0`).
+

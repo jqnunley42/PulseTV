@@ -334,11 +334,14 @@ object TvTlsContextFactory {
     }
 }
 
+@Suppress("TooGenericExceptionCaught")
 internal fun Closeable?.closeQuietly() {
     if (this == null) return
     try {
         close()
     } catch (ignored: IOException) {
         // Best-effort close during teardown.
+    } catch (ignored: RuntimeException) {
+        // Guard against Android Conscrypt teardown faults (e.g. NetworkOnMainThreadException).
     }
 }

@@ -13,8 +13,11 @@ import com.pulsetv.core.protocol.PairingResult
 import com.pulsetv.core.protocol.PairingStartResult
 import com.pulsetv.core.protocol.TvPairingSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -106,7 +109,8 @@ internal class PairingController(
     private val clientIdentityProvider: suspend () -> ClientIdentity?,
     private val currentState: () -> PairingUiState,
     private val onStateChange: (PairingUiState) -> Unit,
-    private val onPaired: suspend (PairedTvProfile) -> Unit
+    private val onPaired: suspend (PairedTvProfile) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val mutex = Mutex()
     private val pairingJob = AtomicReference<Job?>(null)
@@ -128,9 +132,12 @@ internal class PairingController(
             return
         }
         val requestEpoch = cancelEpoch.incrementAndGet()
-        inFlightSession.getAndSet(null)?.close()
+        val staleInFlight = inFlightSession.getAndSet(null)
+        if (staleInFlight != null) {
+            scope.launch(ioDispatcher + NonCancellable) { staleInFlight.close() }
+        }
         val nextJob =
-            scope.launch {
+            scope.launch(ioDispatcher) {
                 mutex.withLock {
                     if (cancelEpoch.get() != requestEpoch) return@withLock
                     runStartLocked(cleanHost, cleanName, cleanMac, requestEpoch)
@@ -166,10 +173,13 @@ internal class PairingController(
 
     fun cancelPairing() {
         cancelEpoch.incrementAndGet()
-        inFlightSession.getAndSet(null)?.close()
+        val staleInFlight = inFlightSession.getAndSet(null)
+        if (staleInFlight != null) {
+            scope.launch(ioDispatcher + NonCancellable) { staleInFlight.close() }
+        }
         pairingJob.getAndSet(null)?.cancel()
         onStateChange(PairingUiState.Idle)
-        scope.launch {
+        scope.launch(ioDispatcher + NonCancellable) {
             mutex.withLock {
                 closeLocked()
             }

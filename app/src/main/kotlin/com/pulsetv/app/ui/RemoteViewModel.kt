@@ -15,6 +15,8 @@ import com.pulsetv.core.data.DefaultAppShortcuts
 import com.pulsetv.core.data.ThemeMode
 import com.pulsetv.core.protocol.KeyDirection
 import com.pulsetv.core.protocol.TvKeyCodes
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,8 +50,13 @@ private data class LocalUiChrome(
  * Keeps all business decisions testable on the JVM via injectable [RemoteCoordinatorPort].
  */
 class RemoteViewModel(
-    private val coordinator: RemoteCoordinatorPort
+    private val coordinator: RemoteCoordinatorPort,
+    private val onUnhandledError: (Throwable) -> Unit = {}
 ) : ViewModel() {
+    private val actionExceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            onUnhandledError(throwable)
+        }
     private val localChrome = MutableStateFlow(LocalUiChrome())
 
     val events: SharedFlow<TvUiEvent> = coordinator.events
@@ -134,21 +141,15 @@ class RemoteViewModel(
         keyCode: Int,
         direction: KeyDirection = KeyDirection.SHORT
     ) {
-        viewModelScope.launch {
-            coordinator.sendKey(keyCode, direction)
-        }
+        launchAction { coordinator.sendKey(keyCode, direction) }
     }
 
     fun triggerSmartPower() {
-        viewModelScope.launch {
-            coordinator.triggerSmartPower()
-        }
+        launchAction { coordinator.triggerSmartPower() }
     }
 
     fun sendWolPacket() {
-        viewModelScope.launch {
-            coordinator.sendWolPacket()
-        }
+        launchAction { coordinator.sendWolPacket() }
     }
 
     fun sendRawKeycode(longPress: Boolean) {
@@ -168,7 +169,7 @@ class RemoteViewModel(
             sendKey(parsed, KeyDirection.SHORT)
             return
         }
-        viewModelScope.launch {
+        launchAction {
             val started = coordinator.sendKey(parsed, KeyDirection.START_LONG)
             if (started) {
                 try {
@@ -183,15 +184,11 @@ class RemoteViewModel(
     }
 
     fun launchAppLink(uri: String) {
-        viewModelScope.launch {
-            coordinator.launchAppLink(uri)
-        }
+        launchAction { coordinator.launchAppLink(uri) }
     }
 
     fun sendText(text: String) {
-        viewModelScope.launch {
-            coordinator.sendText(text)
-        }
+        launchAction { coordinator.sendText(text) }
     }
 
     fun startDiscovery(explicitSubnetScan: Boolean) {
@@ -199,15 +196,11 @@ class RemoteViewModel(
     }
 
     fun dispatchPairing(action: PairingAction) {
-        viewModelScope.launch {
-            coordinator.dispatchPairing(action)
-        }
+        launchAction { coordinator.dispatchPairing(action) }
     }
 
     fun performAdbAction(action: AdbAction) {
-        viewModelScope.launch {
-            coordinator.performAdbAction(action)
-        }
+        launchAction { coordinator.performAdbAction(action) }
     }
 
     /** Handles preference changes while enforcing the mandatory ADB security warning gate. */
@@ -218,7 +211,7 @@ class RemoteViewModel(
                 return
             }
         }
-        viewModelScope.launch {
+        launchAction {
             coordinator.updatePreference(action)
             if (action is PreferenceAction.AcceptAdbWarningAndEnable) {
                 localChrome.update { it.copy(showAdbWarningDialog = false) }
@@ -246,7 +239,7 @@ class RemoteViewModel(
             return
         }
         localChrome.update { it.copy(shortcutEditorError = null) }
-        viewModelScope.launch {
+        launchAction {
             val result = coordinator.manageShortcut(action)
             result.exceptionOrNull()?.let { err ->
                 localChrome.update {
@@ -260,18 +253,20 @@ class RemoteViewModel(
         staticIp: String?,
         macAddress: String?
     ) {
-        viewModelScope.launch {
-            coordinator.updateProfileNetwork(staticIp, macAddress)
-        }
+        launchAction { coordinator.updateProfileNetwork(staticIp, macAddress) }
     }
 
     fun resetVaultOrPairing(resetCorruptedVault: Boolean) {
-        viewModelScope.launch {
+        launchAction {
             coordinator.resetVaultOrPairing(resetCorruptedVault)
             if (resetCorruptedVault || coordinator.state.value.profile == null) {
                 localChrome.update { it.copy(showPairingSheet = true) }
             }
         }
+    }
+
+    private fun launchAction(block: suspend CoroutineScope.() -> Unit) {
+        viewModelScope.launch(actionExceptionHandler, block = block)
     }
 
     private fun validateShortcutFields(

@@ -12,8 +12,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.SocketFactory
 
@@ -241,6 +245,124 @@ class TvRemoteSessionTest {
             }
             scope.cancel()
         }
+
+    @Test
+    fun executesAllOutboundWritesAndDisconnectOffMainCallerThread() =
+        runBlocking {
+            val simulatedMainThread = Thread.currentThread()
+            val mainThreadViolations = AtomicInteger(0)
+            val guardedFactory = createMainThreadGuardedSocketFactory(simulatedMainThread, mainThreadViolations)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            FakeAndroidTvServer(serverIdentity = serverIdentity).use { server ->
+                val port = server.startRemoteServer()
+                val session =
+                    TvRemoteSession(
+                        config = testConfig(port = port, autoReconnect = false),
+                        socketFactoryProvider = { guardedFactory },
+                        scope = scope
+                    )
+                session.use {
+                    assertTrue(it.connectOnce())
+                    assertEquals(simulatedMainThread, Thread.currentThread())
+                    assertTrue(it.sendKey(TvKeyCodes.VOLUME_UP, KeyDirection.SHORT))
+                    assertTrue(it.sendKey(TvKeyCodes.DPAD_UP, KeyDirection.START_LONG))
+                    assertTrue(it.sendKey(TvKeyCodes.DPAD_UP, KeyDirection.END_LONG))
+                    assertTrue(it.launchAppLink("https://www.youtube.com/tv"))
+                    assertTrue(it.sendText("hello"))
+                    awaitCondition {
+                        server.receivedKeys.size == 3 &&
+                            server.receivedAppLinks.size == 1 &&
+                            server.receivedImeEdits.size == 1
+                    }
+                    it.disconnect()
+                }
+                assertEquals(0, mainThreadViolations.get())
+            }
+            scope.cancel()
+        }
+
+    private fun createMainThreadGuardedSocketFactory(
+        blockedThread: Thread,
+        violationCount: AtomicInteger
+    ): SocketFactory {
+        fun checkNotMainThread(op: String) {
+            if (Thread.currentThread() === blockedThread) {
+                violationCount.incrementAndGet()
+                error("Simulated NetworkOnMainThreadException during $op")
+            }
+        }
+
+        fun guardedSocket(): Socket =
+            object : Socket() {
+                override fun connect(
+                    endpoint: SocketAddress?,
+                    timeout: Int
+                ) {
+                    checkNotMainThread("connect")
+                    super.connect(endpoint, timeout)
+                }
+
+                override fun getOutputStream(): OutputStream =
+                    object : FilterOutputStream(super.getOutputStream()) {
+                        override fun write(b: Int) {
+                            checkNotMainThread("write(int)")
+                            out.write(b)
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int
+                        ) {
+                            checkNotMainThread("write(byte[])")
+                            out.write(b, off, len)
+                        }
+
+                        override fun flush() {
+                            checkNotMainThread("flush")
+                            out.flush()
+                        }
+
+                        override fun close() {
+                            checkNotMainThread("outputStream.close")
+                            out.close()
+                        }
+                    }
+
+                override fun close() {
+                    checkNotMainThread("socket.close")
+                    super.close()
+                }
+            }
+
+        return object : SocketFactory() {
+            override fun createSocket(): Socket = guardedSocket()
+
+            override fun createSocket(
+                host: String?,
+                port: Int
+            ): Socket = throw UnsupportedOperationException("Use unbound createSocket()")
+
+            override fun createSocket(
+                host: String?,
+                port: Int,
+                localHost: InetAddress?,
+                localPort: Int
+            ): Socket = throw UnsupportedOperationException("Use unbound createSocket()")
+
+            override fun createSocket(
+                host: InetAddress?,
+                port: Int
+            ): Socket = throw UnsupportedOperationException("Use unbound createSocket()")
+
+            override fun createSocket(
+                address: InetAddress?,
+                port: Int,
+                localAddress: InetAddress?,
+                localPort: Int
+            ): Socket = throw UnsupportedOperationException("Use unbound createSocket()")
+        }
+    }
 
     private fun isInitialTelemetryLoaded(telemetry: TvTelemetryState): Boolean {
         val volume = telemetry.volume

@@ -13,12 +13,18 @@ import com.pulsetv.core.data.VaultHealthState
 import com.pulsetv.core.network.WifiTransportMonitor
 import com.pulsetv.core.network.isLocalNetworkPermissionError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.IOException
 import java.util.Base64
@@ -35,7 +41,9 @@ class AdbSessionCoordinator(
     private val identityVaultRepository: IdentityVaultRepository,
     private val wifiTransportMonitor: WifiTransportMonitor,
     private val vaultHealthProvider: () -> VaultHealthState,
-    private val onEvent: (String) -> Unit
+    private val onEvent: (String) -> Unit,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : Closeable {
     private val mutex = Mutex()
     private val clientLock = Any()
@@ -52,22 +60,22 @@ class AdbSessionCoordinator(
         action: AdbAction,
         profile: PairedTvProfile?,
         preferences: UserPreferences
-    ) {
+    ) = withContext(ioDispatcher) {
         if (!preferences.enableAdbControls || !preferences.adbWarningAccepted) {
             onEvent("Enable ADB Controls and accept the security warning in Settings first.")
-            return
+            return@withContext
         }
         val host = profile?.preferredHost?.takeIf { it.isNotBlank() }
         if (host == null) {
             onEvent("Pair a TV before using ADB controls.")
-            return
+            return@withContext
         }
         val requestGen = generation.get()
         mutex.withLock {
-            if (generation.get() != requestGen) return
+            if (generation.get() != requestGen) return@withLock
             _state.update { it.copy(isBusy = true, statusMessage = null) }
             try {
-                val client = ensureConnectedLocked(host, preferences.allowVpnCustomRoute, requestGen) ?: return
+                val client = ensureConnectedLocked(host, preferences.allowVpnCustomRoute, requestGen) ?: return@withLock
                 executeActionLocked(client, action)
             } catch (ex: CancellationException) {
                 throw ex
@@ -94,8 +102,24 @@ class AdbSessionCoordinator(
     /** Clears active ADB client and UI snapshot (called when ADB toggle is turned off or TV is reset). */
     fun resetAndClose() {
         generation.incrementAndGet()
-        closeClientLocked()
+        val old: AdbTvClient?
+        val pending: AdbTvClient?
+        synchronized(clientLock) {
+            old = activeClient
+            pending = inFlightClient
+            activeClient = null
+            inFlightClient = null
+            activeHost = null
+        }
         _state.value = AdbUiState()
+        if (old != null || pending != null) {
+            scope.launch(ioDispatcher + NonCancellable) {
+                old?.close()
+                if (pending !== old) {
+                    pending?.close()
+                }
+            }
+        }
     }
 
     override fun close() {

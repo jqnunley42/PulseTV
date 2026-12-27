@@ -34,7 +34,8 @@ class PairingControllerTest {
                     },
                     currentState = { state.value },
                     onStateChange = { next -> state.value = next },
-                    onPaired = { error("Should never pair on identity failure") }
+                    onPaired = { error("Should never pair on identity failure") },
+                    ioDispatcher = dispatcher
                 )
 
             controller.startPairing(host = "192.168.50.18", displayName = "TCL QM7", macAddress = null)
@@ -64,7 +65,8 @@ class PairingControllerTest {
                     },
                     currentState = { state.value },
                     onStateChange = { next -> state.value = next },
-                    onPaired = { error("Should never pair on identity failure") }
+                    onPaired = { error("Should never pair on identity failure") },
+                    ioDispatcher = dispatcher
                 )
 
             controller.startPairing(host = "192.168.50.101", displayName = "Second TV", macAddress = null)

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -20,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -124,7 +126,7 @@ class TvRemoteSession(
         lifecycleEpoch.incrementAndGet()
         val previousJob = supervisorJob.getAndSet(null)
         val conn = activeConnection.getAndSet(null)
-        conn?.socket.closeQuietly()
+        closeConnectionAsync(conn)
         previousJob?.cancel()
         _state.value = RemoteSessionState.Disconnected
         appendLog("Session disconnected")
@@ -213,7 +215,7 @@ class TvRemoteSession(
     private fun detachAndCancelCurrentLocked(): Job? {
         val previousJob = supervisorJob.getAndSet(null)
         val conn = activeConnection.getAndSet(null)
-        conn?.socket.closeQuietly()
+        closeConnectionAsync(conn)
         previousJob?.cancel()
         return previousJob
     }
@@ -221,8 +223,19 @@ class TvRemoteSession(
     private fun cancelIfCurrent(job: Job) {
         if (supervisorJob.compareAndSet(job, null)) {
             val conn = activeConnection.getAndSet(null)
-            conn?.socket.closeQuietly()
+            closeConnectionAsync(conn)
             job.cancel()
+        }
+    }
+
+    private fun closeConnectionAsync(conn: ActiveConnection?) {
+        if (conn == null) return
+        if (scope.isActive) {
+            scope.launch(ioDispatcher + NonCancellable) {
+                conn.socket.closeQuietly()
+            }
+        } else {
+            conn.socket.closeQuietly()
         }
     }
 
@@ -561,6 +574,7 @@ class TvRemoteSession(
         appendLog("RemoteError(value=${error.value}, field=$fieldName)")
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun sendCommandIfReady(
         message: RemoteProto.RemoteMessage,
         logMessage: String
@@ -577,7 +591,11 @@ class TvRemoteSession(
             throw ex
         } catch (ex: IOException) {
             appendLog("Command write failed: ${ex.javaClass.simpleName}")
-            connection.socket.closeQuietly()
+            closeConnectionAsync(connection)
+            false
+        } catch (ex: RuntimeException) {
+            appendLog("Command write error: ${ex.javaClass.simpleName}")
+            closeConnectionAsync(connection)
             false
         }
     }
@@ -585,7 +603,7 @@ class TvRemoteSession(
     private suspend fun writeMessage(
         connection: ActiveConnection,
         message: RemoteProto.RemoteMessage
-    ) {
+    ) = withContext(ioDispatcher) {
         connection.writeMutex.withLock {
             VarintFrameCodec.writeFrame(connection.output, message.toByteArray())
         }
