@@ -1,0 +1,551 @@
+package com.pulsetv.app.coordinator
+
+import com.pulsetv.core.data.DefaultAppShortcuts
+import com.pulsetv.core.data.PairedTvProfile
+import com.pulsetv.core.data.PulseTvDataContainer
+import com.pulsetv.core.data.VaultHealthState
+import com.pulsetv.core.network.NetworkRouteState
+import com.pulsetv.core.network.SmartWakeCoordinator
+import com.pulsetv.core.network.SmartWakeResult
+import com.pulsetv.core.network.TvDiscoveryManager
+import com.pulsetv.core.network.WakeOnLanSender
+import com.pulsetv.core.network.WifiTransportMonitor
+import com.pulsetv.core.network.isLocalNetworkPermissionError
+import com.pulsetv.core.protocol.DEFAULT_REMOTE_PORT
+import com.pulsetv.core.protocol.KeyDirection
+import com.pulsetv.core.protocol.TvKeyCodes
+import com.pulsetv.core.protocol.TvRemoteSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Application-scoped singleton coordinator owning the warm Remote v2 socket pool, interactive Pairing v2,
+ * Wi-Fi roaming teardown, 2-step Smart Wake-on-LAN, Glance widget bridge, and opt-in ADB controls.
+ *
+ * Uses NO foreground service. While backgrounded, warm sockets remain alive only for
+ * [IDLE_DISCONNECT_TIMEOUT_MS] after the last UI close or widget command.
+ */
+class TvRemoteCoordinator(
+    private val dataContainer: PulseTvDataContainer,
+    private val wifiTransportMonitor: WifiTransportMonitor,
+    discoveryManager: TvDiscoveryManager,
+    private val wolSender: WakeOnLanSender,
+    private val smartWakeCoordinator: SmartWakeCoordinator,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+) : RemoteCoordinatorPort {
+    private val _state = MutableStateFlow(CoordinatorState())
+    override val state: StateFlow<CoordinatorState> = _state.asStateFlow()
+
+    private val _events =
+        MutableSharedFlow<TvUiEvent>(
+            extraBufferCapacity = EVENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
+    override val events: SharedFlow<TvUiEvent> = _events.asSharedFlow()
+
+    private val _widgetSnapshot = MutableStateFlow(WidgetSnapshot.EMPTY)
+    val widgetSnapshot: StateFlow<WidgetSnapshot> = _widgetSnapshot.asStateFlow()
+
+    private val widgetSynchronizerRef = AtomicReference<WidgetStateSynchronizer?>(null)
+    private val uiObserverCount = AtomicInteger(0)
+
+    private val identityProvider =
+        ClientIdentityProvider(
+            repository = dataContainer.identityVaultRepository,
+            vaultHealthProvider = { dataContainer.vault.healthState.value },
+            onFingerprintChanged = { fp -> _state.update { it.copy(clientCertFingerprintHex = fp) } }
+        )
+
+    private val sessionPool =
+        RemoteSessionPool(
+            wifiTransportMonitor = wifiTransportMonitor,
+            scope = scope,
+            allowVpnProvider = { _state.value.preferences.allowVpnCustomRoute },
+            enableImeProvider = { _state.value.preferences.enableImeSync },
+            clientIdentityProvider = identityProvider::getOrCreate,
+            isUiBackgrounded = { uiObserverCount.get() == 0 },
+            onSessionState = { next -> _state.update { it.copy(sessionState = next) } },
+            onTelemetry = { telemetry -> _state.update { it.copy(telemetry = telemetry) } },
+            onIdleDisconnected = { pushCurrentWidgetSnapshot() }
+        )
+
+    private val discoveryController =
+        DiscoveryController(
+            discoveryManager = discoveryManager,
+            wifiTransportMonitor = wifiTransportMonitor,
+            scope = scope,
+            onStateChange = { next -> _state.update { it.copy(discoveryState = next) } }
+        )
+
+    private val pairingController =
+        PairingController(
+            wifiTransportMonitor = wifiTransportMonitor,
+            scope = scope,
+            allowVpnProvider = { _state.value.preferences.allowVpnCustomRoute },
+            clientIdentityProvider = identityProvider::getOrCreate,
+            currentState = { _state.value.pairingState },
+            onStateChange = { next -> _state.update { it.copy(pairingState = next) } },
+            onPaired = ::handlePairedProfile
+        )
+
+    val adb: AdbSessionCoordinator =
+        AdbSessionCoordinator(
+            identityVaultRepository = dataContainer.identityVaultRepository,
+            wifiTransportMonitor = wifiTransportMonitor,
+            vaultHealthProvider = { dataContainer.vault.healthState.value },
+            onEvent = ::emitMessage
+        )
+
+    init {
+        startObservers()
+    }
+
+    /** Registers the Glance widget synchronizer and immediately schedules a snapshot push. */
+    fun setWidgetSynchronizer(sync: WidgetStateSynchronizer) {
+        widgetSynchronizerRef.set(sync)
+        scope.launch { pushCurrentWidgetSnapshot() }
+    }
+
+    fun currentWidgetSnapshot(): WidgetSnapshot = _widgetSnapshot.value
+
+    suspend fun pushCurrentWidgetSnapshot(forceWifiNeeded: Boolean = false) {
+        val snapshot = WidgetSnapshotMapper.map(_state.value, forceWifiNeeded)
+        _widgetSnapshot.value = snapshot
+        widgetSynchronizerRef.get()?.pushSnapshot(snapshot)
+    }
+
+    override fun setUiActive(active: Boolean) {
+        if (active) onUiStarted() else onUiStopped()
+    }
+
+    fun onUiStarted() {
+        if (uiObserverCount.incrementAndGet() == 1) {
+            sessionPool.cancelIdleTimer()
+            scope.launch { ensureSessionStartedIfEligible() }
+        }
+    }
+
+    fun onUiStopped() {
+        val remaining = uiObserverCount.decrementAndGet().coerceAtLeast(0)
+        uiObserverCount.set(remaining)
+        if (remaining == 0) sessionPool.scheduleIdleDisconnect(IDLE_DISCONNECT_TIMEOUT_MS)
+    }
+
+    suspend fun dispatchWidgetKey(keyCode: Int): Boolean =
+        if (keyCode !in TvKeyCodes.MIN_KEY_CODE..TvKeyCodes.MAX_KEY_CODE) {
+            false
+        } else {
+            dispatchWidgetCommand { session -> session.sendKey(keyCode, KeyDirection.SHORT) }
+        }
+
+    suspend fun dispatchWidgetPower(): Boolean {
+        val profile = _state.value.profile ?: return false
+        if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
+            pushCurrentWidgetSnapshot(forceWifiNeeded = true)
+            return false
+        }
+        val target = sessionPool.readySession() ?: sessionPool.connectFast(profile, WIDGET_FAST_CONNECT_TIMEOUT_MS)
+        return when {
+            target != null -> {
+                val sent = target.sendKey(TvKeyCodes.POWER, KeyDirection.SHORT)
+                afterWidgetDispatch()
+                sent
+            }
+            !profile.macAddress.isNullOrBlank() -> runSmartWakeAndPower(profile)
+            else -> {
+                pushCurrentWidgetSnapshot()
+                false
+            }
+        }
+    }
+
+    suspend fun dispatchWidgetAppLink(uri: String): Boolean =
+        if (!DefaultAppShortcuts.isValidAppLinkUri(uri)) {
+            false
+        } else {
+            dispatchWidgetCommand { session -> session.launchAppLink(uri) }
+        }
+
+    override suspend fun sendKey(
+        keyCode: Int,
+        direction: KeyDirection
+    ): Boolean {
+        if (keyCode !in TvKeyCodes.MIN_KEY_CODE..TvKeyCodes.MAX_KEY_CODE) {
+            emitMessage("Keycode must be between ${TvKeyCodes.MIN_KEY_CODE} and ${TvKeyCodes.MAX_KEY_CODE}.")
+            return false
+        }
+        val ready = sessionPool.readySession()
+        return if (ready != null) {
+            ready.sendKey(keyCode, direction)
+        } else {
+            direction == KeyDirection.SHORT && dispatchWidgetKey(keyCode)
+        }
+    }
+
+    override suspend fun triggerSmartPower(): Boolean {
+        val profile = _state.value.profile
+        if (profile == null) {
+            emitMessage("Pair a TV before sending Power.")
+            return false
+        }
+        if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
+            emitMessage("Connect to Wi-Fi or enable VPN routing in Settings.")
+            return false
+        }
+        val ready = sessionPool.readySession()
+        if (ready != null) return ready.sendKey(TvKeyCodes.POWER, KeyDirection.SHORT)
+        return if (!profile.macAddress.isNullOrBlank()) {
+            runSmartWakeAndPower(profile)
+        } else {
+            val fast = sessionPool.connectFast(profile, WIDGET_FAST_CONNECT_TIMEOUT_MS)
+            fast?.sendKey(TvKeyCodes.POWER, KeyDirection.SHORT) ?: run {
+                emitMessage("TV appears offline. Add a MAC address in Settings to enable Wake-on-LAN.")
+                false
+            }
+        }
+    }
+
+    override suspend fun launchAppLink(uri: String): Boolean {
+        if (!DefaultAppShortcuts.isValidAppLinkUri(uri)) {
+            emitMessage("Invalid deep-link URI or package name.")
+            return false
+        }
+        return sessionPool.readySession()?.launchAppLink(uri) ?: dispatchWidgetAppLink(uri)
+    }
+
+    override suspend fun sendText(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val ready = sessionPool.readySession()
+        if (ready == null) {
+            emitMessage("Connect to TV before sending text.")
+            return false
+        }
+        return ready.sendText(text)
+    }
+
+    override suspend fun sendWolPacket(): Boolean {
+        val mac =
+            _state.value.profile
+                ?.macAddress
+                ?.takeIf { it.isNotBlank() }
+        if (mac == null) {
+            emitMessage("Set a TV MAC address in Settings first.")
+            return false
+        }
+        val broadcast = (wifiTransportMonitor.routeState.value as? NetworkRouteState.WifiAvailable)?.subnetBroadcast
+        return wolSender.sendMagicPacket(mac, broadcast).fold(
+            onSuccess = {
+                emitMessage("Wake-on-LAN packet sent.")
+                true
+            },
+            onFailure = { err ->
+                if (isLocalNetworkPermissionError(err)) {
+                    wifiTransportMonitor.reportLocalNetworkDenied("WoL local network access denied")
+                }
+                emitMessage("Failed to send Wake-on-LAN packet: ${err.message ?: err.javaClass.simpleName}")
+                false
+            }
+        )
+    }
+
+    override fun startDiscovery(explicitSubnetScan: Boolean) {
+        discoveryController.start(explicitSubnetScan)
+    }
+
+    fun startMdnsDiscovery() {
+        startDiscovery(explicitSubnetScan = false)
+    }
+
+    fun runExplicitSubnetRecoveryScan() {
+        startDiscovery(explicitSubnetScan = true)
+    }
+
+    override suspend fun dispatchPairing(action: PairingAction) {
+        when (action) {
+            is PairingAction.Start -> pairingController.startPairing(action.host, action.displayName, action.macAddress)
+            is PairingAction.SubmitPin -> pairingController.submitPin(action.pin)
+            PairingAction.Cancel -> pairingController.cancelPairing()
+        }
+    }
+
+    fun startPairing(
+        host: String,
+        displayName: String,
+        macAddress: String? = null
+    ) {
+        pairingController.startPairing(host, displayName, macAddress)
+    }
+
+    suspend fun submitPairingPin(pin: String) {
+        pairingController.submitPin(pin)
+    }
+
+    fun cancelPairing() {
+        pairingController.cancelPairing()
+    }
+
+    override suspend fun performAdbAction(action: AdbAction) {
+        adb.perform(action, _state.value.profile, _state.value.preferences)
+    }
+
+    override suspend fun updatePreference(action: PreferenceAction) {
+        val repo = dataContainer.preferencesRepository
+        when (action) {
+            is PreferenceAction.SetThemeMode -> repo.setThemeMode(action.mode)
+            is PreferenceAction.SetHardwareVolumeIntercept -> repo.setHardwareVolumeIntercept(action.enabled)
+            is PreferenceAction.SetDefaultTouchpadMode -> repo.setDefaultTouchpadMode(action.enabled)
+            is PreferenceAction.SetWidgetOpacity -> repo.setWidgetOpacityPercent(action.percent)
+            is PreferenceAction.SetAllowVpnCustomRoute -> {
+                repo.setAllowVpnCustomRoute(action.enabled)
+                if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
+            }
+            is PreferenceAction.SetEnableImeSync -> {
+                repo.setEnableImeSync(action.enabled)
+                if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible(forceRecreate = true)
+            }
+            is PreferenceAction.SetEnableAdbControls -> {
+                repo.setEnableAdbControls(action.enabled)
+                if (!action.enabled) adb.resetAndClose()
+            }
+            is PreferenceAction.AcceptAdbWarningAndEnable -> {
+                repo.setAdbWarningAccepted(action.accepted)
+                repo.setEnableAdbControls(action.accepted)
+                if (!action.accepted) adb.resetAndClose()
+            }
+        }
+    }
+
+    override suspend fun manageShortcut(action: ShortcutAction): Result<Unit> =
+        try {
+            val repo = dataContainer.preferencesRepository
+            when (action) {
+                is ShortcutAction.Add -> repo.addCustomShortcut(action.label, action.uri)
+                is ShortcutAction.Update -> repo.updateCustomShortcut(action.id, action.label, action.uri)
+                is ShortcutAction.Delete -> repo.removeCustomShortcut(action.id)
+            }
+            Result.success(Unit)
+        } catch (ex: IllegalArgumentException) {
+            Result.failure(ex)
+        }
+
+    override suspend fun updateProfileNetwork(
+        staticIp: String?,
+        macAddress: String?
+    ) {
+        if (dataContainer.vault.healthState.value !is VaultHealthState.Healthy) {
+            emitMessage("Reset the security keystore before modifying TV profile settings.")
+            return
+        }
+        try {
+            dataContainer.tvProfileRepository.updateStaticIp(staticIp)
+            dataContainer.tvProfileRepository.updateMacAddress(macAddress)
+            emitMessage("Saved TV network settings.")
+            if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
+        } catch (ex: IllegalStateException) {
+            emitMessage("Could not save network settings: ${ex.message ?: "vault unavailable"}")
+        }
+    }
+
+    override suspend fun resetVaultOrPairing(resetCorruptedVault: Boolean) {
+        sessionPool.dispose()
+        adb.resetAndClose()
+        identityProvider.clearCache()
+        if (resetCorruptedVault) {
+            dataContainer.vault.acknowledgeAndResetCorruptedVault()
+            emitMessage("Security keystore reset. Pair your TV again.")
+        } else {
+            dataContainer.tvProfileRepository.clearProfile()
+            dataContainer.identityVaultRepository.clearAllIdentities()
+            emitMessage("Cleared pairing cache and certificates.")
+        }
+        _state.update { it.copy(pairingState = PairingUiState.Idle) }
+        pushCurrentWidgetSnapshot()
+    }
+
+    suspend fun resetCorruptedVault() {
+        resetVaultOrPairing(resetCorruptedVault = true)
+    }
+
+    suspend fun forgetTvAndResetPairing() {
+        resetVaultOrPairing(resetCorruptedVault = false)
+    }
+
+    private fun startObservers() {
+        scope.launch {
+            dataContainer.vault.healthState.collectLatest { health ->
+                _state.update { it.copy(vaultHealth = health) }
+                if (health is VaultHealthState.Healthy) {
+                    val existing = dataContainer.identityVaultRepository.getClientIdentity()
+                    _state.update { it.copy(clientCertFingerprintHex = existing?.sha256FingerprintHex) }
+                } else {
+                    identityProvider.clearCache()
+                    sessionPool.dispose()
+                }
+            }
+        }
+        scope.launch {
+            dataContainer.tvProfileRepository.profile.collectLatest { profile ->
+                _state.update { it.copy(profile = profile) }
+                if (profile == null) sessionPool.dispose()
+                if (profile != null && uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
+            }
+        }
+        scope.launch {
+            dataContainer.preferencesRepository.preferences.collectLatest { prefs ->
+                _state.update { it.copy(preferences = prefs) }
+                if (!prefs.enableAdbControls || !prefs.adbWarningAccepted) adb.resetAndClose()
+            }
+        }
+        scope.launch {
+            dataContainer.preferencesRepository.appShortcuts.collectLatest { shortcuts ->
+                _state.update { it.copy(appShortcuts = shortcuts) }
+            }
+        }
+        observeConnectivityAndWidget()
+    }
+
+    private fun observeConnectivityAndWidget() {
+        scope.launch {
+            wifiTransportMonitor.routeState.collectLatest { route ->
+                _state.update { it.copy(networkRoute = route) }
+                if (route is NetworkRouteState.LocalNetworkRestricted) sessionPool.disconnectIfActive()
+            }
+        }
+        scope.launch {
+            wifiTransportMonitor.roamingEvents.collectLatest { event ->
+                if (uiObserverCount.get() <= 0) return@collectLatest
+                val allowVpn = _state.value.preferences.allowVpnCustomRoute
+                val canRoute =
+                    event.route is NetworkRouteState.WifiAvailable ||
+                        (event.route is NetworkRouteState.VpnOrCustomAvailable && allowVpn)
+                if (!canRoute) return@collectLatest
+                val reconnected = _state.value.profile != null && sessionPool.forceReconnectIfNeeded(event.reason)
+                if (!reconnected) ensureSessionStartedIfEligible()
+            }
+        }
+        scope.launch {
+            adb.state.collectLatest { adbUi -> _state.update { it.copy(adbState = adbUi) } }
+        }
+        scope.launch {
+            _state
+                .map { WidgetSnapshotMapper.map(it) }
+                .distinctUntilChanged()
+                .collectLatest { snapshot ->
+                    _widgetSnapshot.value = snapshot
+                    widgetSynchronizerRef.get()?.pushSnapshot(snapshot)
+                }
+        }
+    }
+
+    private suspend fun handlePairedProfile(profile: PairedTvProfile) {
+        dataContainer.tvProfileRepository.saveProfile(profile)
+        _state.update {
+            it.copy(
+                profile = profile,
+                pairingState = PairingUiState.Paired(profile.displayName, profile.preferredHost)
+            )
+        }
+        ensureSessionStartedIfEligible(forceRecreate = true)
+        pushCurrentWidgetSnapshot()
+    }
+
+    private suspend fun dispatchWidgetCommand(command: suspend (TvRemoteSession) -> Boolean): Boolean {
+        val profile = _state.value.profile ?: return false
+        if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
+            pushCurrentWidgetSnapshot(forceWifiNeeded = true)
+            return false
+        }
+        val target = sessionPool.readySession() ?: sessionPool.connectFast(profile, WIDGET_FAST_CONNECT_TIMEOUT_MS)
+        if (target == null) {
+            pushCurrentWidgetSnapshot()
+            return false
+        }
+        val result = command(target)
+        afterWidgetDispatch()
+        return result
+    }
+
+    private suspend fun afterWidgetDispatch() {
+        if (uiObserverCount.get() == 0) sessionPool.scheduleIdleDisconnect(IDLE_DISCONNECT_TIMEOUT_MS)
+        pushCurrentWidgetSnapshot()
+    }
+
+    private suspend fun runSmartWakeAndPower(profile: PairedTvProfile): Boolean {
+        val broadcast = (wifiTransportMonitor.routeState.value as? NetworkRouteState.WifiAvailable)?.subnetBroadcast
+        _state.update { it.copy(isSmartWaking = true) }
+        return try {
+            val result =
+                smartWakeCoordinator.wakeAndWaitForPort(
+                    host = profile.preferredHost,
+                    macAddress = profile.macAddress,
+                    subnetBroadcast = broadcast,
+                    port = DEFAULT_REMOTE_PORT,
+                    pollIntervalMs = SMART_WAKE_POLL_INTERVAL_MS,
+                    maxWaitMs = SMART_WAKE_MAX_WAIT_MS
+                )
+            handleSmartWakeResult(result, profile)
+        } finally {
+            _state.update { it.copy(isSmartWaking = false) }
+            afterWidgetDispatch()
+        }
+    }
+
+    private suspend fun handleSmartWakeResult(
+        wakeResult: SmartWakeResult,
+        profile: PairedTvProfile
+    ): Boolean =
+        when (wakeResult) {
+            SmartWakeResult.PortReady -> {
+                val session = sessionPool.connectFast(profile, WIDGET_FAST_CONNECT_TIMEOUT_MS) ?: return false
+                session.sendKey(TvKeyCodes.WAKEUP, KeyDirection.SHORT)
+                session.sendKey(TvKeyCodes.POWER, KeyDirection.SHORT)
+            }
+            SmartWakeResult.TimedOut -> {
+                emitMessage("TV did not wake within ${SMART_WAKE_MAX_WAIT_MS / MS_PER_SECOND}s.")
+                false
+            }
+            is SmartWakeResult.LocalNetworkDenied -> {
+                wifiTransportMonitor.reportLocalNetworkDenied(wakeResult.detail)
+                emitMessage("Local network access denied while waking TV.")
+                false
+            }
+            is SmartWakeResult.InvalidMac -> {
+                emitMessage("Invalid MAC address saved in Settings.")
+                false
+            }
+        }
+
+    private suspend fun ensureSessionStartedIfEligible(forceRecreate: Boolean = false) {
+        val profile = _state.value.profile ?: return
+        if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) return
+        sessionPool.ensureStarted(profile, forceRecreate)
+    }
+
+    private fun emitMessage(text: String) {
+        _events.tryEmit(TvUiEvent.Message(text))
+    }
+
+    companion object {
+        const val IDLE_DISCONNECT_TIMEOUT_MS: Long = 90_000L
+        const val WIDGET_FAST_CONNECT_TIMEOUT_MS: Long = 2_500L
+        const val SMART_WAKE_POLL_INTERVAL_MS: Long = 500L
+        const val SMART_WAKE_MAX_WAIT_MS: Long = 10_000L
+        private const val EVENT_BUFFER_CAPACITY: Int = 16
+        private const val MS_PER_SECOND: Long = 1_000L
+    }
+}

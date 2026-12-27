@@ -1,53 +1,145 @@
 package com.pulsetv.app
 
+import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.activity.viewModels
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pulsetv.app.ui.RemoteViewModel
+import com.pulsetv.app.ui.screens.PulseTvApp
+import com.pulsetv.app.ui.theme.PulseTvTheme
+import com.pulsetv.app.ui.theme.isPulseTvDarkTheme
+import com.pulsetv.core.network.NetworkRouteState
+import com.pulsetv.core.protocol.KeyDirection
+import com.pulsetv.core.protocol.RemoteSessionState
+import com.pulsetv.core.protocol.TvKeyCodes
 
+/**
+ * Main host activity enabling edge-to-edge theming, adaptive foldable sizing, coordinator lifecycle
+ * hooks, and optional hardware Volume Up/Down button interception with clean press-and-hold teardown.
+ */
 class MainActivity : ComponentActivity() {
+    private val viewModel: RemoteViewModel by viewModels {
+        RemoteViewModel.factory(PulseTvApplication.from(this).coordinator)
+    }
+
+    private var activeLongVolumeKeyCode: Int? = null
+
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    PulseTvPlaceholderScreen()
-                }
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val useDark = isPulseTvDarkTheme(uiState.preferences.themeMode)
+            LaunchedEffect(useDark) {
+                val barStyle =
+                    if (useDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+            val windowSizeClass = calculateWindowSizeClass(this)
+            PulseTvTheme(themeMode = uiState.preferences.themeMode) {
+                PulseTvApp(
+                    viewModel = viewModel,
+                    widthSizeClass = windowSizeClass.widthSizeClass
+                )
             }
         }
     }
-}
 
-@Composable
-fun PulseTvPlaceholderScreen(modifier: Modifier = Modifier) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "PulseTV",
-            style = MaterialTheme.typography.headlineLarge
-        )
-        Text(
-            text = "Android TV & Google TV Remote",
-            style = MaterialTheme.typography.bodyMedium
-        )
+    override fun onStart() {
+        super.onStart()
+        PulseTvApplication.from(this).coordinator.onUiStarted()
     }
+
+    override fun onStop() {
+        releaseActiveLongVolumeKey()
+        PulseTvApplication.from(this).coordinator.onUiStopped()
+        super.onStop()
+    }
+
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent
+    ): Boolean {
+        val tvKeyCode = mapVolumeKeyCode(keyCode)
+        if (tvKeyCode != null && shouldInterceptVolumeKey()) {
+            if (event.repeatCount == 0) {
+                if (event.isLongPress) {
+                    activeLongVolumeKeyCode = tvKeyCode
+                    viewModel.sendKey(tvKeyCode, KeyDirection.START_LONG)
+                }
+            } else if (activeLongVolumeKeyCode == null) {
+                activeLongVolumeKeyCode = tvKeyCode
+                viewModel.sendKey(tvKeyCode, KeyDirection.START_LONG)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(
+        keyCode: Int,
+        event: KeyEvent
+    ): Boolean {
+        val tvKeyCode = mapVolumeKeyCode(keyCode)
+        if (tvKeyCode != null && shouldInterceptVolumeKey()) {
+            if (activeLongVolumeKeyCode == tvKeyCode) {
+                activeLongVolumeKeyCode = null
+                viewModel.sendKey(tvKeyCode, KeyDirection.END_LONG)
+            } else {
+                viewModel.sendKey(tvKeyCode, KeyDirection.SHORT)
+            }
+            return true
+        }
+        if (tvKeyCode != null && activeLongVolumeKeyCode == tvKeyCode) {
+            releaseActiveLongVolumeKey()
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun shouldInterceptVolumeKey(): Boolean {
+        val state =
+            PulseTvApplication
+                .from(this)
+                .coordinator
+                .state
+                .value
+        val activeSession =
+            state.sessionState == RemoteSessionState.Ready ||
+                state.sessionState is RemoteSessionState.Connecting ||
+                state.sessionState is RemoteSessionState.Handshaking
+        val onCellularBlocked =
+            state.networkRoute is NetworkRouteState.CellularOnly &&
+                !state.preferences.allowVpnCustomRoute
+        return state.preferences.hardwareVolumeIntercept &&
+            state.profile != null &&
+            activeSession &&
+            !onCellularBlocked
+    }
+
+    private fun releaseActiveLongVolumeKey() {
+        val held = activeLongVolumeKeyCode ?: return
+        activeLongVolumeKeyCode = null
+        viewModel.sendKey(held, KeyDirection.END_LONG)
+    }
+
+    private fun mapVolumeKeyCode(androidKeyCode: Int): Int? =
+        when (androidKeyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> TvKeyCodes.VOLUME_UP
+            KeyEvent.KEYCODE_VOLUME_DOWN -> TvKeyCodes.VOLUME_DOWN
+            else -> null
+        }
 }

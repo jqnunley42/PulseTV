@@ -1,0 +1,241 @@
+package com.pulsetv.app.coordinator
+
+import com.pulsetv.core.data.PairedTvProfile
+import com.pulsetv.core.network.DiscoveryResult
+import com.pulsetv.core.network.NetworkRouteState
+import com.pulsetv.core.network.TvDiscoveryManager
+import com.pulsetv.core.network.WifiTransportMonitor
+import com.pulsetv.core.network.isLocalNetworkPermissionError
+import com.pulsetv.core.protocol.ClientIdentity
+import com.pulsetv.core.protocol.DEFAULT_PAIRING_PORT
+import com.pulsetv.core.protocol.DEFAULT_REMOTE_PORT
+import com.pulsetv.core.protocol.PairingResult
+import com.pulsetv.core.protocol.PairingStartResult
+import com.pulsetv.core.protocol.TvPairingSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Handles bounded mDNS and explicit user-triggered `/24` TV discovery scans. */
+internal class DiscoveryController(
+    private val discoveryManager: TvDiscoveryManager,
+    private val wifiTransportMonitor: WifiTransportMonitor,
+    private val scope: CoroutineScope,
+    private val onStateChange: (DiscoveryUiState) -> Unit
+) {
+    private var discoveryJob: Job? = null
+
+    fun start(explicitSubnetScan: Boolean) {
+        discoveryJob?.cancel()
+        discoveryJob =
+            scope.launch {
+                val result =
+                    if (explicitSubnetScan) {
+                        performExplicitSubnetScan()
+                    } else {
+                        onStateChange(DiscoveryUiState.Scanning(isSubnetScan = false))
+                        discoveryManager.discoverViaMdns()
+                    }
+                applyResult(result, explicitSubnetScan)
+            }
+    }
+
+    private suspend fun performExplicitSubnetScan(): DiscoveryResult {
+        val route = wifiTransportMonitor.routeState.value
+        val localIpv4 = (route as? NetworkRouteState.WifiAvailable)?.localIpv4 ?: return DiscoveryResult.Empty
+        onStateChange(DiscoveryUiState.Scanning(isSubnetScan = true))
+        return discoveryManager.scanSubnetExplicitly(
+            localIpv4 = localIpv4,
+            socketFactory = route.socketFactory,
+            port = DEFAULT_REMOTE_PORT
+        )
+    }
+
+    private fun applyResult(
+        result: DiscoveryResult,
+        isSubnetScan: Boolean
+    ) {
+        when (result) {
+            is DiscoveryResult.Found -> onStateChange(DiscoveryUiState.Results(result.devices, isSubnetScan))
+            is DiscoveryResult.LocalNetworkDenied -> {
+                wifiTransportMonitor.reportLocalNetworkDenied(result.detail)
+                onStateChange(
+                    DiscoveryUiState.Error(
+                        message = "Local network permission denied. Allow Nearby devices in App Info.",
+                        isLocalNetworkDenied = true
+                    )
+                )
+            }
+            DiscoveryResult.Empty -> {
+                val msg =
+                    if (isSubnetScan) {
+                        "No Android TV found on your Wi-Fi /24 subnet."
+                    } else {
+                        "No TV discovered via mDNS. Enter the TV IP manually or run subnet recovery."
+                    }
+                onStateChange(DiscoveryUiState.Error(msg))
+            }
+        }
+    }
+}
+
+/** Manages interactive Pairing v2 sessions, retryable PIN verification, and clean teardown. */
+internal class PairingController(
+    private val wifiTransportMonitor: WifiTransportMonitor,
+    private val scope: CoroutineScope,
+    private val allowVpnProvider: () -> Boolean,
+    private val clientIdentityProvider: suspend () -> ClientIdentity?,
+    private val currentState: () -> PairingUiState,
+    private val onStateChange: (PairingUiState) -> Unit,
+    private val onPaired: suspend (PairedTvProfile) -> Unit
+) {
+    private val mutex = Mutex()
+    private var pairingJob: Job? = null
+    private var activeSession: TvPairingSession? = null
+    private var pendingMeta: PendingMeta? = null
+
+    fun startPairing(
+        host: String,
+        displayName: String,
+        macAddress: String?
+    ) {
+        val cleanHost = host.trim()
+        val cleanName = displayName.trim().ifEmpty { cleanHost }
+        val cleanMac = macAddress?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanHost.isEmpty()) {
+            onStateChange(PairingUiState.Failed("Enter a valid TV IP or hostname."))
+            return
+        }
+        pairingJob?.cancel()
+        pairingJob =
+            scope.launch {
+                mutex.withLock {
+                    runStartLocked(cleanHost, cleanName, cleanMac)
+                }
+            }
+    }
+
+    suspend fun submitPin(pin: String) {
+        val normalized = pin.trim()
+        mutex.withLock {
+            val session = activeSession
+            val meta = pendingMeta
+            val current = currentState()
+            if (session == null || meta == null || current !is PairingUiState.AwaitingPin) {
+                onStateChange(PairingUiState.Failed("Start pairing before entering a PIN."))
+                return
+            }
+            onStateChange(current.copy(isSubmitting = true, pinError = null))
+            handlePinResult(session.submitPin(normalized), meta, current)
+        }
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        scope.launch {
+            mutex.withLock {
+                closeLocked()
+                onStateChange(PairingUiState.Idle)
+            }
+        }
+    }
+
+    private suspend fun runStartLocked(
+        host: String,
+        displayName: String,
+        macAddress: String?
+    ) {
+        closeLocked()
+        val socketFactory = wifiTransportMonitor.selectSocketFactory(allowVpnProvider())
+        if (socketFactory == null) {
+            onStateChange(
+                PairingUiState.Failed("Connect to Wi-Fi (or enable VPN routing in Settings) to pair.", host)
+            )
+            return
+        }
+        val identity = clientIdentityProvider()
+        if (identity == null) {
+            onStateChange(PairingUiState.Failed("Security keystore reset required before pairing.", host))
+            return
+        }
+        onStateChange(PairingUiState.Connecting(host, displayName))
+        val session =
+            TvPairingSession(
+                host = host,
+                port = DEFAULT_PAIRING_PORT,
+                clientName = "PulseTV",
+                clientIdentity = identity,
+                socketFactory = socketFactory
+            )
+        when (val start = session.startPairing()) {
+            is PairingStartResult.AwaitingPin -> {
+                activeSession = session
+                pendingMeta = PendingMeta(host, displayName.ifBlank { start.serverName }, macAddress)
+                onStateChange(PairingUiState.AwaitingPin(host, start.serverName.ifBlank { displayName }))
+            }
+            is PairingStartResult.Failed -> {
+                session.close()
+                if (start.cause?.let(::isLocalNetworkPermissionError) == true) {
+                    wifiTransportMonitor.reportLocalNetworkDenied("Pairing local network access denied")
+                }
+                onStateChange(PairingUiState.Failed(start.reason, host))
+            }
+        }
+    }
+
+    private suspend fun handlePinResult(
+        result: PairingResult,
+        meta: PendingMeta,
+        current: PairingUiState.AwaitingPin
+    ) {
+        when (result) {
+            is PairingResult.Paired -> {
+                closeLocked()
+                val profile =
+                    PairedTvProfile(
+                        displayName = meta.displayName.ifBlank { result.serverName },
+                        cachedIp = meta.host,
+                        staticIpOverride = null,
+                        macAddress = meta.macAddress,
+                        pinnedCertSha256Hex = result.serverPin.certSha256Hex,
+                        pinnedSpkiSha256Hex = result.serverPin.spkiSha256Hex,
+                        lastConnectedEpochMs = System.currentTimeMillis()
+                    )
+                onPaired(profile)
+            }
+            is PairingResult.InvalidPinFormat ->
+                onStateChange(current.copy(pinError = result.message, isSubmitting = false))
+            is PairingResult.InvalidPinChecksum ->
+                onStateChange(current.copy(pinError = result.message, isSubmitting = false))
+            is PairingResult.RejectedByTv -> {
+                closeLocked()
+                onStateChange(
+                    PairingUiState.Failed(
+                        "TV rejected pairing (status ${result.statusCode}). Try starting again.",
+                        meta.host
+                    )
+                )
+            }
+            is PairingResult.Failed -> {
+                closeLocked()
+                onStateChange(PairingUiState.Failed(result.reason, meta.host))
+            }
+        }
+    }
+
+    private fun closeLocked() {
+        val old = activeSession
+        activeSession = null
+        pendingMeta = null
+        old?.close()
+    }
+
+    private data class PendingMeta(
+        val host: String,
+        val displayName: String,
+        val macAddress: String?
+    )
+}
