@@ -22,6 +22,8 @@ import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.SocketFactory
 
 /**
  * Manages the strictly opt-in ADB-over-TCP client on port 5555.
@@ -36,7 +38,10 @@ class AdbSessionCoordinator(
     private val onEvent: (String) -> Unit
 ) : Closeable {
     private val mutex = Mutex()
+    private val clientLock = Any()
+    private val generation = AtomicLong(0L)
     private var activeClient: AdbTvClient? = null
+    private var inFlightClient: AdbTvClient? = null
     private var activeHost: String? = null
 
     private val _state = MutableStateFlow(AdbUiState())
@@ -57,10 +62,12 @@ class AdbSessionCoordinator(
             onEvent("Pair a TV before using ADB controls.")
             return
         }
+        val requestGen = generation.get()
         mutex.withLock {
+            if (generation.get() != requestGen) return
             _state.update { it.copy(isBusy = true, statusMessage = null) }
             try {
-                val client = ensureConnectedLocked(host, preferences.allowVpnCustomRoute) ?: return
+                val client = ensureConnectedLocked(host, preferences.allowVpnCustomRoute, requestGen) ?: return
                 executeActionLocked(client, action)
             } catch (ex: CancellationException) {
                 throw ex
@@ -86,10 +93,8 @@ class AdbSessionCoordinator(
 
     /** Clears active ADB client and UI snapshot (called when ADB toggle is turned off or TV is reset). */
     fun resetAndClose() {
-        val toClose = activeClient
-        activeClient = null
-        activeHost = null
-        toClose?.close()
+        generation.incrementAndGet()
+        closeClientLocked()
         _state.value = AdbUiState()
     }
 
@@ -99,33 +104,49 @@ class AdbSessionCoordinator(
 
     private suspend fun ensureConnectedLocked(
         host: String,
-        allowVpnCustomRoute: Boolean
+        allowVpnCustomRoute: Boolean,
+        requestGen: Long
     ): AdbTvClient? {
-        val existing = activeClient
-        if (existing != null && activeHost == host && _state.value.connectionState is AdbConnectionState.Connected) {
+        val existing =
+            synchronized(clientLock) {
+                activeClient?.takeIf { activeHost == host }
+            }
+        if (existing != null && _state.value.connectionState is AdbConnectionState.Connected) {
             return existing
         }
         val socketFactory = wifiTransportMonitor.selectSocketFactory(allowVpnCustomRoute)
-        if (socketFactory == null) {
-            _state.update {
-                it.copy(
-                    connectionState = AdbConnectionState.Failed("Wi-Fi required for ADB"),
-                    statusMessage = "Connect to Wi-Fi to reach ADB port $DEFAULT_ADB_PORT."
-                )
+        val identity = if (socketFactory != null) loadOrCreateAdbIdentity() else null
+        return when {
+            socketFactory == null -> {
+                _state.update {
+                    it.copy(
+                        connectionState = AdbConnectionState.Failed("Wi-Fi required for ADB"),
+                        statusMessage = "Connect to Wi-Fi to reach ADB port $DEFAULT_ADB_PORT."
+                    )
+                }
+                null
             }
-            return null
-        }
-        val identity = loadOrCreateAdbIdentity()
-        if (identity == null) {
-            _state.update {
-                it.copy(
-                    connectionState = AdbConnectionState.Failed("Keystore reset required"),
-                    statusMessage = "Security keystore requires reset before creating an ADB key."
-                )
+            identity == null -> {
+                _state.update {
+                    it.copy(
+                        connectionState = AdbConnectionState.Failed("Keystore reset required"),
+                        statusMessage = "Security keystore requires reset before creating an ADB key."
+                    )
+                }
+                null
             }
-            return null
+            else -> connectNewClientLocked(host, socketFactory, identity, requestGen)
         }
+    }
+
+    private suspend fun connectNewClientLocked(
+        host: String,
+        socketFactory: SocketFactory,
+        identity: AdbIdentity,
+        requestGen: Long
+    ): AdbTvClient? {
         closeClientLocked()
+        if (generation.get() != requestGen) return null
         _state.update { it.copy(connectionState = AdbConnectionState.Connecting) }
         val candidate =
             AdbTvClient(
@@ -134,10 +155,44 @@ class AdbSessionCoordinator(
                 identity = identity,
                 socketFactory = socketFactory
             )
-        return when (val result = candidate.connect()) {
+        synchronized(clientLock) {
+            if (generation.get() != requestGen) {
+                candidate.close()
+                return null
+            }
+            inFlightClient = candidate
+        }
+        return try {
+            handleConnectResult(candidate.connect(), candidate, host, requestGen)
+        } finally {
+            synchronized(clientLock) {
+                if (inFlightClient === candidate) {
+                    inFlightClient = null
+                }
+            }
+        }
+    }
+
+    private fun handleConnectResult(
+        result: AdbConnectResult,
+        candidate: AdbTvClient,
+        host: String,
+        requestGen: Long
+    ): AdbTvClient? {
+        if (generation.get() != requestGen) {
+            candidate.close()
+            return null
+        }
+        return when (result) {
             is AdbConnectResult.Connected -> {
-                activeClient = candidate
-                activeHost = host
+                synchronized(clientLock) {
+                    if (generation.get() != requestGen) {
+                        candidate.close()
+                        return null
+                    }
+                    activeClient = candidate
+                    activeHost = host
+                }
                 _state.update {
                     it.copy(
                         connectionState = AdbConnectionState.Connected(result.banner.ifBlank { host }),
@@ -266,9 +321,18 @@ class AdbSessionCoordinator(
     }
 
     private fun closeClientLocked() {
-        val old = activeClient
-        activeClient = null
-        activeHost = null
+        val old: AdbTvClient?
+        val pending: AdbTvClient?
+        synchronized(clientLock) {
+            old = activeClient
+            pending = inFlightClient
+            activeClient = null
+            inFlightClient = null
+            activeHost = null
+        }
         old?.close()
+        if (pending !== old) {
+            pending?.close()
+        }
     }
 }

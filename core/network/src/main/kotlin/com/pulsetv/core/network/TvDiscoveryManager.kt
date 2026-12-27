@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -13,7 +14,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -225,6 +225,7 @@ class TvDiscoveryManager(
         val manager = nsdManager ?: return DiscoveryResult.Empty
         val discovered = ConcurrentHashMap<String, DiscoveredTv>()
         val deniedDetail = AtomicReference<String?>(null)
+        val startFailedSignal = CompletableDeferred<Unit>()
         val activeCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
         val legacyQueue = Channel<NsdServiceInfo>(capacity = Channel.UNLIMITED)
         val resolveMutex = Mutex()
@@ -252,12 +253,13 @@ class TvDiscoveryManager(
                             legacyQueue = legacyQueue,
                             discovered = discovered,
                             deniedDetail = deniedDetail,
+                            startFailedSignal = startFailedSignal,
                             stopped = stopped
                         )
                     discoveryListener = listener
                     startDiscoverySafely(manager, listener, deniedDetail)
                     if (deniedDetail.get() == null) {
-                        delay(timeoutMs)
+                        withTimeoutOrNull(timeoutMs) { startFailedSignal.await() }
                     }
                     legacyQueue.close()
                     legacyWorker.cancel()
@@ -324,6 +326,7 @@ class TvDiscoveryManager(
         legacyQueue: Channel<NsdServiceInfo>,
         discovered: ConcurrentHashMap<String, DiscoveredTv>,
         deniedDetail: AtomicReference<String?>,
+        startFailedSignal: CompletableDeferred<Unit>,
         stopped: AtomicBoolean
     ): NsdManager.DiscoveryListener =
         object : NsdManager.DiscoveryListener {
@@ -331,9 +334,7 @@ class TvDiscoveryManager(
                 serviceType: String,
                 errorCode: Int
             ) {
-                if (errorCode == NsdManager.FAILURE_INTERNAL_ERROR) {
-                    deniedDetail.compareAndSet(null, "NSD start failed ($errorCode)")
-                }
+                startFailedSignal.complete(Unit)
             }
 
             override fun onStopDiscoveryFailed(
@@ -481,6 +482,8 @@ class TvDiscoveryManager(
             manager.unregisterServiceInfoCallback(callback)
         } catch (ignored: IllegalArgumentException) {
             // Callback was already unregistered.
+        } catch (ignored: SecurityException) {
+            // Permission revoked during teardown.
         }
     }
 
@@ -490,23 +493,28 @@ class TvDiscoveryManager(
         activeCallbacks: CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>,
         multicastLock: WifiManager.MulticastLock?
     ) {
-        activeCallbacks.forEach { callback ->
-            unregisterCallbackApi34Safely(manager, callback)
-        }
-        activeCallbacks.clear()
-        if (listener != null) {
-            try {
-                manager.stopServiceDiscovery(listener)
-            } catch (ignored: IllegalArgumentException) {
-                // Listener was already stopped or never started.
-            }
-        }
         try {
-            if (multicastLock?.isHeld == true) {
-                multicastLock.release()
+            activeCallbacks.forEach { callback ->
+                unregisterCallbackApi34Safely(manager, callback)
             }
-        } catch (ignored: IllegalStateException) {
-            // Lock already released by system during shutdown.
+            activeCallbacks.clear()
+            if (listener != null) {
+                try {
+                    manager.stopServiceDiscovery(listener)
+                } catch (ignored: IllegalArgumentException) {
+                    // Listener was already stopped or never started.
+                } catch (ignored: SecurityException) {
+                    // Permission revoked during teardown.
+                }
+            }
+        } finally {
+            try {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock.release()
+                }
+            } catch (ignored: IllegalStateException) {
+                // Lock already released by system during shutdown.
+            }
         }
     }
 

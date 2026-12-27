@@ -10,6 +10,8 @@ import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.pulsetv.app.PulseTvApplication
 import com.pulsetv.app.coordinator.WidgetSnapshot
 import com.pulsetv.app.coordinator.WidgetStateSynchronizer
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicReference
@@ -23,6 +25,7 @@ object PulseTvWidgetSynchronizer : WidgetStateSynchronizer {
     val SNAPSHOT_JSON_KEY: Preferences.Key<String> = stringPreferencesKey("widget_snapshot_json")
 
     private const val TAG = "PulseTvWidgetSync"
+    private val pushMutex = Mutex()
     private val appContextRef = AtomicReference<Context?>(null)
     private val widget = PulseTvGlanceWidget()
     private val json =
@@ -47,14 +50,20 @@ object PulseTvWidgetSynchronizer : WidgetStateSynchronizer {
     override suspend fun pushSnapshot(snapshot: WidgetSnapshot) {
         val context = appContextRef.get() ?: return
         val encoded = json.encodeToString(WidgetSnapshot.serializer(), snapshot)
-        val glanceIds = GlanceAppWidgetManager(context).getGlanceIds(PulseTvGlanceWidget::class.java)
-        for (glanceId in glanceIds) {
-            updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
-                prefs.toMutablePreferences().apply {
-                    this[SNAPSHOT_JSON_KEY] = encoded
+        pushMutex.withLock {
+            val glanceIds = GlanceAppWidgetManager(context).getGlanceIds(PulseTvGlanceWidget::class.java)
+            for (glanceId in glanceIds) {
+                try {
+                    updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                        prefs.toMutablePreferences().apply {
+                            this[SNAPSHOT_JSON_KEY] = encoded
+                        }
+                    }
+                    widget.update(context, glanceId)
+                } catch (error: IllegalArgumentException) {
+                    Log.w(TAG, "Skipped removed widget instance (${error::class.simpleName})")
                 }
             }
-            widget.update(context, glanceId)
         }
     }
 

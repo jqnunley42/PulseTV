@@ -161,7 +161,7 @@ private fun SpecialKeysRow(onSendKey: (Int, KeyDirection) -> Unit) {
     }
 }
 
-private fun readClipboardText(context: Context): String? {
+internal fun readClipboardText(context: Context): String? {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
     val clip = clipboard.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
     return clip

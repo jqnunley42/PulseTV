@@ -73,7 +73,10 @@ fun PairingSheet(
 
     ModalBottomSheet(
         onDismissRequest = {
-            if (pairingState is PairingUiState.AwaitingPin || pairingState is PairingUiState.Connecting) {
+            if (pairingState is PairingUiState.AwaitingPin ||
+                pairingState is PairingUiState.Connecting ||
+                pairingState is PairingUiState.Paired
+            ) {
                 onPairingAction(PairingAction.Cancel)
             }
             pinInput = ""

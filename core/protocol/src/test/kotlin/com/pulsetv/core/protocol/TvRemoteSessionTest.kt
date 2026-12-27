@@ -205,6 +205,23 @@ class TvRemoteSessionTest {
             scope.cancel()
         }
 
+    @Test
+    fun connectOnceReturnsFalseAndResetsStateToDisconnectedOnConnectFailure() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val closedPort = java.net.ServerSocket(0).use { it.localPort }
+            val session =
+                TvRemoteSession(
+                    config = testConfig(port = closedPort, autoReconnect = false),
+                    scope = scope
+                )
+            session.use {
+                assertFalse(it.connectOnce())
+                assertEquals(RemoteSessionState.Disconnected, it.state.value)
+            }
+            scope.cancel()
+        }
+
     private fun isInitialTelemetryLoaded(telemetry: TvTelemetryState): Boolean {
         val volume = telemetry.volume
         return telemetry.isAwake == true && volume != null && volume.level == 25

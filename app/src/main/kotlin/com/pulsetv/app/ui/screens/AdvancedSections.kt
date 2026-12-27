@@ -1,6 +1,5 @@
 package com.pulsetv.app.ui.screens
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -58,6 +57,7 @@ import com.pulsetv.app.coordinator.AdbConnectionState
 import com.pulsetv.app.coordinator.ShortcutAction
 import com.pulsetv.app.ui.KEYCODE_SPACE
 import com.pulsetv.app.ui.RemoteUiState
+import com.pulsetv.app.ui.components.readClipboardText
 import com.pulsetv.app.ui.theme.PulseTvColors
 import com.pulsetv.core.data.AppShortcut
 import com.pulsetv.core.data.DefaultAppShortcuts
@@ -339,15 +339,7 @@ fun InlineKeyboardSection(
                 text = ""
             },
             onPasteAndSend = {
-                val manager = context.getSystemService(ClipboardManager::class.java)
-                val clip =
-                    manager
-                        ?.primaryClip
-                        ?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)
-                        ?.coerceToText(context)
-                        ?.toString()
-                if (!clip.isNullOrEmpty()) onSendText(clip)
+                readClipboardText(context)?.let(onSendText)
             }
         )
         InlineSpecialKeysRow(onSendKey = onSendKey)

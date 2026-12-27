@@ -208,6 +208,94 @@ class AdbTvClientTest {
             assertTrue("Unexpected arbitrary shell methods found: $intersection", intersection.isEmpty())
         }
 
+    @Test
+    fun rejectsUnboundedZeroByteStreamPacketFlood() =
+        runBlocking {
+            val serverSocket = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            val floodThread =
+                Thread {
+                    serverSocket.use { listener ->
+                        listener.accept().use { clientSocket ->
+                            val inp = clientSocket.getInputStream()
+                            val out = clientSocket.getOutputStream()
+                            readPacket(inp) // CNXN
+                            writePacket(
+                                out,
+                                CMD_CNXN,
+                                PROTOCOL_VERSION,
+                                MAX_ADB_PAYLOAD_BYTES,
+                                "device::flood\u0000".toByteArray()
+                            )
+                            val open = readPacket(inp) // OPEN
+                            repeat(4_100) {
+                                try {
+                                    writePacket(out, CMD_OKAY, 99, open.arg0)
+                                } catch (_: java.io.IOException) {
+                                    return@use
+                                }
+                            }
+                        }
+                    }
+                }.apply { start() }
+            try {
+                AdbTvClient(host = "127.0.0.1", port = serverSocket.localPort, identity = identity).use { client ->
+                    assertTrue(client.connect() is AdbConnectResult.Connected)
+                    assertThrowsSuspend<AdbProtocolException> {
+                        client.listThirdPartyPackages()
+                    }
+                }
+            } finally {
+                runCatching { serverSocket.close() }
+                floodThread.join(2_000L)
+            }
+        }
+
+    @Test
+    fun closeAbortsInFlightConnectImmediately() =
+        runBlocking {
+            val accepted = java.util.concurrent.CountDownLatch(1)
+            val serverSocket = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            val stallThread =
+                Thread {
+                    serverSocket.use { listener ->
+                        listener.accept().use { clientSocket ->
+                            accepted.countDown()
+                            try {
+                                Thread.sleep(5_000L)
+                            } catch (_: InterruptedException) {
+                                // Expected on teardown.
+                            }
+                            runCatching { clientSocket.close() }
+                        }
+                    }
+                }.apply { start() }
+            try {
+                val client =
+                    AdbTvClient(
+                        host = "127.0.0.1",
+                        port = serverSocket.localPort,
+                        identity = identity,
+                        readTimeoutMs = 5_000
+                    )
+                val startMs = System.currentTimeMillis()
+                val closer =
+                    Thread {
+                        accepted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                        Thread.sleep(50L)
+                        client.close()
+                    }.apply { start() }
+                val result = client.connect()
+                closer.join(2_000L)
+                val elapsedMs = System.currentTimeMillis() - startMs
+                assertTrue("Expected Failed on close(), got $result", result is AdbConnectResult.Failed)
+                assertTrue("Expected fast abort (<2000ms), took ${elapsedMs}ms", elapsedMs < 2_000L)
+            } finally {
+                stallThread.interrupt()
+                runCatching { serverSocket.close() }
+                stallThread.join(2_000L)
+            }
+        }
+
     @Suppress("TooGenericExceptionCaught")
     private suspend inline fun <reified T : Throwable> assertThrowsSuspend(block: suspend () -> Unit) {
         try {

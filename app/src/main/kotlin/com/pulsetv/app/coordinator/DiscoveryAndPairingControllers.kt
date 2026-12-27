@@ -17,6 +17,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Handles bounded mDNS and explicit user-triggered `/24` TV discovery scans. */
 internal class DiscoveryController(
@@ -25,26 +27,39 @@ internal class DiscoveryController(
     private val scope: CoroutineScope,
     private val onStateChange: (DiscoveryUiState) -> Unit
 ) {
-    private var discoveryJob: Job? = null
+    private val discoveryJob = AtomicReference<Job?>(null)
 
     fun start(explicitSubnetScan: Boolean) {
-        discoveryJob?.cancel()
-        discoveryJob =
+        val nextJob =
             scope.launch {
                 val result =
                     if (explicitSubnetScan) {
-                        performExplicitSubnetScan()
+                        performExplicitSubnetScan() ?: return@launch
                     } else {
                         onStateChange(DiscoveryUiState.Scanning(isSubnetScan = false))
                         discoveryManager.discoverViaMdns()
                     }
                 applyResult(result, explicitSubnetScan)
             }
+        discoveryJob.getAndSet(nextJob)?.cancel()
     }
 
-    private suspend fun performExplicitSubnetScan(): DiscoveryResult {
+    private suspend fun performExplicitSubnetScan(): DiscoveryResult? {
         val route = wifiTransportMonitor.routeState.value
-        val localIpv4 = (route as? NetworkRouteState.WifiAvailable)?.localIpv4 ?: return DiscoveryResult.Empty
+        if (route is NetworkRouteState.LocalNetworkRestricted) {
+            onStateChange(
+                DiscoveryUiState.Error(
+                    message = "Local network permission denied. Allow Nearby devices in App Info.",
+                    isLocalNetworkDenied = true
+                )
+            )
+            return null
+        }
+        val localIpv4 = (route as? NetworkRouteState.WifiAvailable)?.localIpv4
+        if (localIpv4 == null) {
+            onStateChange(DiscoveryUiState.Error("Connect to Wi-Fi with an IPv4 address to scan your /24 subnet."))
+            return null
+        }
         onStateChange(DiscoveryUiState.Scanning(isSubnetScan = true))
         return discoveryManager.scanSubnetExplicitly(
             localIpv4 = localIpv4,
@@ -92,7 +107,9 @@ internal class PairingController(
     private val onPaired: suspend (PairedTvProfile) -> Unit
 ) {
     private val mutex = Mutex()
-    private var pairingJob: Job? = null
+    private val pairingJob = AtomicReference<Job?>(null)
+    private val inFlightSession = AtomicReference<TvPairingSession?>(null)
+    private val cancelEpoch = AtomicLong(0L)
     private var activeSession: TvPairingSession? = null
     private var pendingMeta: PendingMeta? = null
 
@@ -108,13 +125,16 @@ internal class PairingController(
             onStateChange(PairingUiState.Failed("Enter a valid TV IP or hostname."))
             return
         }
-        pairingJob?.cancel()
-        pairingJob =
+        val requestEpoch = cancelEpoch.incrementAndGet()
+        inFlightSession.getAndSet(null)?.close()
+        val nextJob =
             scope.launch {
                 mutex.withLock {
-                    runStartLocked(cleanHost, cleanName, cleanMac)
+                    if (cancelEpoch.get() != requestEpoch) return@withLock
+                    runStartLocked(cleanHost, cleanName, cleanMac, requestEpoch)
                 }
             }
+        pairingJob.getAndSet(nextJob)?.cancel()
     }
 
     suspend fun submitPin(pin: String) {
@@ -133,12 +153,13 @@ internal class PairingController(
     }
 
     fun cancelPairing() {
-        pairingJob?.cancel()
-        pairingJob = null
+        cancelEpoch.incrementAndGet()
+        inFlightSession.getAndSet(null)?.close()
+        pairingJob.getAndSet(null)?.cancel()
+        onStateChange(PairingUiState.Idle)
         scope.launch {
             mutex.withLock {
                 closeLocked()
-                onStateChange(PairingUiState.Idle)
             }
         }
     }
@@ -146,7 +167,8 @@ internal class PairingController(
     private suspend fun runStartLocked(
         host: String,
         displayName: String,
-        macAddress: String?
+        macAddress: String?,
+        requestEpoch: Long
     ) {
         closeLocked()
         val socketFactory = wifiTransportMonitor.selectSocketFactory(allowVpnProvider())
@@ -161,6 +183,7 @@ internal class PairingController(
             onStateChange(PairingUiState.Failed("Security keystore reset required before pairing.", host))
             return
         }
+        if (cancelEpoch.get() != requestEpoch) return
         onStateChange(PairingUiState.Connecting(host, displayName))
         val session =
             TvPairingSession(
@@ -170,7 +193,18 @@ internal class PairingController(
                 clientIdentity = identity,
                 socketFactory = socketFactory
             )
-        when (val start = session.startPairing()) {
+        inFlightSession.set(session)
+        val start =
+            try {
+                session.startPairing()
+            } finally {
+                inFlightSession.compareAndSet(session, null)
+            }
+        if (cancelEpoch.get() != requestEpoch) {
+            session.close()
+            return
+        }
+        when (start) {
             is PairingStartResult.AwaitingPin -> {
                 activeSession = session
                 pendingMeta = PendingMeta(host, displayName.ifBlank { start.serverName }, macAddress)

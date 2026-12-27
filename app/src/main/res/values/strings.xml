@@ -19,7 +19,6 @@
   <string name="widget_cd_dpad_down">Navigate down</string>
   <string name="widget_cd_dpad_left">Navigate left</string>
   <string name="widget_cd_dpad_right">Navigate right</string>
-  <string name="widget_cd_ok">Select</string>
   <string name="widget_cd_play_pause">Play or pause</string>
   <string name="widget_cd_input">Switch input</string>
   <string name="widget_cd_open_app">Open PulseTV</string>

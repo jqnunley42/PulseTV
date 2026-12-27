@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -141,8 +142,7 @@ class TvRemoteCoordinator(
     }
 
     fun onUiStopped() {
-        val remaining = uiObserverCount.decrementAndGet().coerceAtLeast(0)
-        uiObserverCount.set(remaining)
+        val remaining = uiObserverCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
         if (remaining == 0) sessionPool.scheduleIdleDisconnect(IDLE_DISCONNECT_TIMEOUT_MS)
     }
 
@@ -154,7 +154,7 @@ class TvRemoteCoordinator(
         }
 
     suspend fun dispatchWidgetPower(): Boolean {
-        val profile = _state.value.profile ?: return false
+        val profile = resolveProfileForWidgetDispatch() ?: return false
         if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
             pushCurrentWidgetSnapshot(forceWifiNeeded = true)
             return false
@@ -453,7 +453,21 @@ class TvRemoteCoordinator(
     }
 
     private suspend fun handlePairedProfile(profile: PairedTvProfile) {
-        dataContainer.tvProfileRepository.saveProfile(profile)
+        try {
+            dataContainer.tvProfileRepository.saveProfile(profile)
+        } catch (ex: IllegalStateException) {
+            emitMessage("Could not save paired TV: ${ex.message ?: "security keystore unavailable"}")
+            _state.update {
+                it.copy(
+                    pairingState =
+                        PairingUiState.Failed(
+                            "Security keystore unavailable while saving pairing.",
+                            profile.preferredHost
+                        )
+                )
+            }
+            return
+        }
         _state.update {
             it.copy(
                 profile = profile,
@@ -465,7 +479,7 @@ class TvRemoteCoordinator(
     }
 
     private suspend fun dispatchWidgetCommand(command: suspend (TvRemoteSession) -> Boolean): Boolean {
-        val profile = _state.value.profile ?: return false
+        val profile = resolveProfileForWidgetDispatch() ?: return false
         if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
             pushCurrentWidgetSnapshot(forceWifiNeeded = true)
             return false
@@ -478,6 +492,21 @@ class TvRemoteCoordinator(
         val result = command(target)
         afterWidgetDispatch()
         return result
+    }
+
+    private suspend fun resolveProfileForWidgetDispatch(): PairedTvProfile? {
+        _state.value.profile?.let { return it }
+        if (dataContainer.vault.healthState.value !is VaultHealthState.Healthy) return null
+        val prefs = dataContainer.preferencesRepository.preferences.first()
+        val hydrated = dataContainer.tvProfileRepository.getProfile()
+        _state.update { current ->
+            current.copy(
+                profile = current.profile ?: hydrated,
+                preferences = prefs,
+                networkRoute = wifiTransportMonitor.routeState.value
+            )
+        }
+        return _state.value.profile
     }
 
     private suspend fun afterWidgetDispatch() {

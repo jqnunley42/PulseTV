@@ -205,7 +205,7 @@ fun StatusBannersColumn(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", context.packageName, null)
                         )
-                    context.startActivity(intent)
+                    runCatching { context.startActivity(intent) }
                 }
             )
         }
@@ -217,7 +217,11 @@ fun StatusBannersColumn(
                 accentColor = PulseTvColors.status.cellular,
                 actionLabel = "Internet",
                 onAction = {
-                    context.startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+                    val intent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                    val launched = runCatching { context.startActivity(intent) }.isSuccess
+                    if (!launched) {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                    }
                 }
             )
         }

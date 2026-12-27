@@ -257,6 +257,9 @@ class TvRemoteSession(
             val outcome = runSingleConnection(ownerJob, attemptReady)
             attemptReady?.complete(false)
             if (shouldStopLoop(ownerJob, autoLoop, outcome)) {
+                if (!autoLoop && supervisorJob.get() === ownerJob && isTransientState(_state.value)) {
+                    _state.value = RemoteSessionState.Disconnected
+                }
                 break
             }
             val delayMs = backoff.nextDelayMs()
@@ -268,6 +271,11 @@ class TvRemoteSession(
             delay(delayMs)
         }
     }
+
+    private fun isTransientState(state: RemoteSessionState): Boolean =
+        state == RemoteSessionState.Connecting ||
+            state == RemoteSessionState.Handshaking ||
+            state is RemoteSessionState.Reconnecting
 
     private fun shouldStopLoop(
         ownerJob: Job,
@@ -295,11 +303,24 @@ class TvRemoteSession(
             } catch (ex: SecurityException) {
                 return handleSecurityFailure(ownerJob, ex)
             } catch (ex: GeneralSecurityException) {
-                return handleTlsFailure(ownerJob, ex)
+                return handleConnectFailure(ownerJob, ex, "TLS failure")
             } catch (ex: IOException) {
-                return handleIoFailure(ownerJob, ex)
+                return handleConnectFailure(ownerJob, ex, "Connect I/O error")
             }
 
+        return if (!currentCoroutineContext().isActive || closed.get() || supervisorJob.get() !== ownerJob) {
+            connection.socket.closeQuietly()
+            ConnectionOutcome.STOP_FATAL
+        } else {
+            runAttachedConnection(ownerJob, connection, handshakeReady)
+        }
+    }
+
+    private suspend fun runAttachedConnection(
+        ownerJob: Job,
+        connection: ActiveConnection,
+        handshakeReady: CompletableDeferred<Boolean>?
+    ): ConnectionOutcome {
         activeConnection.set(connection)
         if (supervisorJob.get() === ownerJob) {
             _state.value = RemoteSessionState.Handshaking
@@ -328,7 +349,10 @@ class TvRemoteSession(
         } finally {
             activeConnection.compareAndSet(connection, null)
             connection.socket.closeQuietly()
-            if (supervisorJob.get() === ownerJob && _state.value == RemoteSessionState.Ready) {
+            val currentState = _state.value
+            if (supervisorJob.get() === ownerJob &&
+                (currentState == RemoteSessionState.Ready || currentState == RemoteSessionState.Handshaking)
+            ) {
                 _state.value = RemoteSessionState.Disconnected
             }
         }
@@ -585,9 +609,10 @@ class TvRemoteSession(
         return ConnectionOutcome.STOP_FATAL
     }
 
-    private fun handleTlsFailure(
+    private fun handleConnectFailure(
         ownerJob: Job,
-        ex: GeneralSecurityException
+        ex: Throwable,
+        errorLabel: String
     ): ConnectionOutcome {
         val pinMismatch = findPinMismatch(ex)
         return if (pinMismatch != null) {
@@ -601,28 +626,7 @@ class TvRemoteSession(
             }
             ConnectionOutcome.STOP_PIN_MISMATCH
         } else {
-            appendLog("TLS failure: ${ex.javaClass.simpleName}")
-            ConnectionOutcome.RETRY
-        }
-    }
-
-    private fun handleIoFailure(
-        ownerJob: Job,
-        ex: IOException
-    ): ConnectionOutcome {
-        val pinMismatch = findPinMismatch(ex)
-        return if (pinMismatch != null) {
-            appendLog("Certificate pin mismatch; halting reconnect")
-            if (supervisorJob.get() === ownerJob) {
-                _state.value =
-                    RemoteSessionState.PinMismatch(
-                        expectedCertHex = pinMismatch.expectedCertHex,
-                        actualCertHex = pinMismatch.actualCertHex
-                    )
-            }
-            ConnectionOutcome.STOP_PIN_MISMATCH
-        } else {
-            appendLog("Connect I/O error: ${ex.javaClass.simpleName}")
+            appendLog("$errorLabel: ${ex.javaClass.simpleName}")
             ConnectionOutcome.RETRY
         }
     }

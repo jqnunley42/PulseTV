@@ -420,8 +420,8 @@ private fun StatusBadge(snapshot: WidgetSnapshot) {
     val badgeText =
         when {
             snapshot.needsWifi -> context.getString(R.string.widget_wifi_needed)
-            snapshot.isMuted -> context.getString(R.string.widget_muted_badge)
-            !snapshot.volumeLabel.isNullOrBlank() -> snapshot.volumeLabel
+            snapshot.isConnected && snapshot.isMuted -> context.getString(R.string.widget_muted_badge)
+            snapshot.isConnected && !snapshot.volumeLabel.isNullOrBlank() -> snapshot.volumeLabel
             snapshot.connectionLabel.isNotBlank() -> snapshot.connectionLabel
             snapshot.isConnected -> context.getString(R.string.widget_status_connected)
             else -> context.getString(R.string.widget_status_disconnected)

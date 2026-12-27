@@ -15,6 +15,7 @@ import com.pulsetv.core.data.DefaultAppShortcuts
 import com.pulsetv.core.data.ThemeMode
 import com.pulsetv.core.protocol.KeyDirection
 import com.pulsetv.core.protocol.TvKeyCodes
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Local ephemeral UI chrome state merged with reactive coordinator state. */
 private data class LocalUiChrome(
@@ -172,7 +174,9 @@ class RemoteViewModel(
                 try {
                     delay(RAW_LONG_PRESS_MS)
                 } finally {
-                    coordinator.sendKey(parsed, KeyDirection.END_LONG)
+                    withContext(NonCancellable) {
+                        coordinator.sendKey(parsed, KeyDirection.END_LONG)
+                    }
                 }
             }
         }

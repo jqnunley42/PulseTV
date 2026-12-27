@@ -117,6 +117,7 @@ class WifiTransportMonitor(
         )
 
     init {
+        seedInitialNetworkState()
         registerCallbacks()
     }
 
@@ -172,6 +173,29 @@ class WifiTransportMonitor(
             }
         }
         monitorScope.cancel()
+    }
+
+    private fun seedInitialNetworkState() {
+        val cm = connectivityManager ?: return
+        try {
+            val active = cm.activeNetwork ?: return
+            val caps = cm.getNetworkCapabilities(active) ?: return
+            val linkProps = readLinkPropertiesSafely(cm, active)
+            synchronized(lock) {
+                if (closed) return
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                        wifiNetworks[active.networkHandle] = buildWifiSnapshot(active, linkProps)
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
+                        vpnNetworks[active.networkHandle] = active
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                        cellularNetworks.add(active.networkHandle)
+                }
+                _routeState.value = computeCurrentStateLocked()
+            }
+        } catch (ex: SecurityException) {
+            reportLocalNetworkDenied("Initial network state denied: ${ex.javaClass.simpleName}")
+        }
     }
 
     private fun registerCallbacks() {

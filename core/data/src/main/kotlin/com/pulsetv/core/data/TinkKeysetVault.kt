@@ -9,6 +9,8 @@ import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -36,6 +38,7 @@ class TinkKeysetVault(
 ) {
     private val appContext: Context = context.applicationContext
     private val lock = Any()
+    private val resetMutex = Mutex()
 
     @Volatile
     private var cipherEngine: CipherEngine? = null
@@ -71,13 +74,15 @@ class TinkKeysetVault(
      * clears encrypted payload keys via the injected callback, and initializes a fresh keyset.
      */
     suspend fun acknowledgeAndResetCorruptedVault() {
-        synchronized(lock) {
-            cipherEngine = null
-            appContext.deleteSharedPreferences(KEYSET_PREFS_NAME)
-            deleteMasterKeyQuietly()
+        resetMutex.withLock {
+            synchronized(lock) {
+                cipherEngine = null
+                appContext.deleteSharedPreferences(KEYSET_PREFS_NAME)
+                deleteMasterKeyQuietly()
+            }
+            clearEncryptedPayloadKeys()
+            initialize()
         }
-        clearEncryptedPayloadKeys()
-        initialize()
     }
 
     private fun initialize() {

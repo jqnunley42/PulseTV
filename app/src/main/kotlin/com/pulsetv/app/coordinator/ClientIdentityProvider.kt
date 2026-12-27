@@ -6,7 +6,10 @@ import com.pulsetv.core.data.VaultHealthState
 import com.pulsetv.core.protocol.ClientIdentity
 import com.pulsetv.core.protocol.ClientIdentityGenerator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 
 /** Loads, lazily generates, caches, and clears the RSA-2048 mTLS client identity. */
 internal class ClientIdentityProvider(
@@ -14,21 +17,30 @@ internal class ClientIdentityProvider(
     private val vaultHealthProvider: () -> VaultHealthState,
     private val onFingerprintChanged: (String?) -> Unit
 ) {
+    private val mutex = Mutex()
+    private val cacheEpoch = AtomicLong(0L)
+
+    @Volatile
     private var cached: ClientIdentity? = null
 
     suspend fun getOrCreate(): ClientIdentity? {
         cached?.let { return it }
-        if (vaultHealthProvider() !is VaultHealthState.Healthy) return null
-        val stored = repository.getClientIdentity()
-        val identity = if (stored != null) decode(stored) else generateAndSave()
-        if (identity != null) {
-            cached = identity
-            onFingerprintChanged(identity.sha256FingerprintHex)
+        return mutex.withLock {
+            cached?.let { return@withLock it }
+            if (vaultHealthProvider() !is VaultHealthState.Healthy) return@withLock null
+            val epoch = cacheEpoch.get()
+            val stored = repository.getClientIdentity()
+            val identity = if (stored != null) decode(stored) else generateAndSave()
+            if (identity != null && cacheEpoch.get() == epoch) {
+                cached = identity
+                onFingerprintChanged(identity.sha256FingerprintHex)
+            }
+            identity
         }
-        return identity
     }
 
     fun clearCache() {
+        cacheEpoch.incrementAndGet()
         cached = null
         onFingerprintChanged(null)
     }

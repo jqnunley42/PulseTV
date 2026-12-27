@@ -64,6 +64,11 @@ class MainActivity : ComponentActivity() {
         PulseTvApplication.from(this).coordinator.onUiStarted()
     }
 
+    override fun onPause() {
+        releaseActiveLongVolumeKey()
+        super.onPause()
+    }
+
     override fun onStop() {
         releaseActiveLongVolumeKey()
         PulseTvApplication.from(this).coordinator.onUiStopped()
@@ -76,6 +81,10 @@ class MainActivity : ComponentActivity() {
     ): Boolean {
         val tvKeyCode = mapVolumeKeyCode(keyCode)
         if (tvKeyCode != null && shouldInterceptVolumeKey()) {
+            val held = activeLongVolumeKeyCode
+            if (held != null && held != tvKeyCode) {
+                releaseActiveLongVolumeKey()
+            }
             if (event.repeatCount == 0) {
                 if (event.isLongPress) {
                     activeLongVolumeKeyCode = tvKeyCode
@@ -99,7 +108,7 @@ class MainActivity : ComponentActivity() {
             if (activeLongVolumeKeyCode == tvKeyCode) {
                 activeLongVolumeKeyCode = null
                 viewModel.sendKey(tvKeyCode, KeyDirection.END_LONG)
-            } else {
+            } else if (!event.isCanceled) {
                 viewModel.sendKey(tvKeyCode, KeyDirection.SHORT)
             }
             return true

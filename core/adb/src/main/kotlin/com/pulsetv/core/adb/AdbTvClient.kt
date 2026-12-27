@@ -23,6 +23,7 @@ private const val MAX_PORT = 65_535
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 4_000
 private const val DEFAULT_READ_TIMEOUT_MS = 10_000
 private const val MAX_STREAM_RESPONSE_BYTES = 262_144
+private const val MAX_STREAM_PACKETS = 4_096
 private const val MAX_HANDSHAKE_PACKETS = 8
 private const val HEX_RADIX = 16
 private const val HOST_BANNER = "host::\u0000"
@@ -67,6 +68,9 @@ class AdbTvClient(
     private var socket: Socket? = null
 
     @Volatile
+    private var inFlightSocket: Socket? = null
+
+    @Volatile
     private var inputStream: InputStream? = null
 
     @Volatile
@@ -101,6 +105,9 @@ class AdbTvClient(
                 try {
                     val created = socketFactory.createSocket()
                     candidateSocket = created
+                    synchronized(socketLock) {
+                        inFlightSocket = created
+                    }
                     created.tcpNoDelay = true
                     created.connect(InetSocketAddress(host, port), connectTimeoutMs)
                     created.soTimeout = readTimeoutMs
@@ -137,6 +144,12 @@ class AdbTvClient(
                 } catch (e: IllegalArgumentException) {
                     closeQuietly(candidateSocket)
                     AdbConnectResult.Failed(e.message ?: "ADB handshake configuration error", e)
+                } finally {
+                    synchronized(socketLock) {
+                        if (inFlightSocket === candidateSocket) {
+                            inFlightSocket = null
+                        }
+                    }
                 }
             }
         }
@@ -294,7 +307,9 @@ class AdbTvClient(
     ): String {
         val responseBuffer = ByteArrayOutputStream()
         var remoteId: Int? = null
-        while (true) {
+        var packetsRead = 0
+        while (packetsRead < MAX_STREAM_PACKETS) {
+            packetsRead++
             val packet = readPacket(input)
             requireAdbProtocol(packet.arg1 == localId) {
                 "Unexpected ADB local stream id ${packet.arg1}, expected $localId"
@@ -336,6 +351,9 @@ class AdbTvClient(
                 }
             }
         }
+        remoteId?.let { activeRemoteId -> sendCloseBestEffort(output, localId, activeRemoteId) }
+        requireAdbProtocol(false) { "ADB stream exceeded $MAX_STREAM_PACKETS packets" }
+        error("Unreachable")
     }
 
     private fun allocateLocalId(): Int {
@@ -358,14 +376,20 @@ class AdbTvClient(
 
     private fun closeSocketQuietly() {
         val toClose: Socket?
+        val pendingClose: Socket?
         synchronized(socketLock) {
             toClose = socket
+            pendingClose = inFlightSocket
             socket = null
+            inFlightSocket = null
             inputStream = null
             outputStream = null
             connected = false
         }
         closeQuietly(toClose)
+        if (pendingClose !== toClose) {
+            closeQuietly(pendingClose)
+        }
     }
 
     @Suppress("SwallowedException")

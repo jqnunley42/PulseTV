@@ -11,14 +11,18 @@ import com.pulsetv.core.protocol.ServerCertificatePin
 import com.pulsetv.core.protocol.TvRemoteSession
 import com.pulsetv.core.protocol.TvTelemetryState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
 /** Owns the warm Remote v2 [TvRemoteSession], fast widget connect, and 90-second idle disconnect timer. */
 internal class RemoteSessionPool(
@@ -33,10 +37,12 @@ internal class RemoteSessionPool(
     private val onIdleDisconnected: suspend () -> Unit
 ) {
     private val mutex = Mutex()
+
+    @Volatile
     private var activeSession: TvRemoteSession? = null
     private var activeKey: SessionKey? = null
     private var observerJob: Job? = null
-    private var idleJob: Job? = null
+    private val idleJob = AtomicReference<Job?>(null)
 
     fun readySession(): TvRemoteSession? = activeSession?.takeIf { it.state.value == RemoteSessionState.Ready }
 
@@ -53,20 +59,21 @@ internal class RemoteSessionPool(
     }
 
     fun cancelIdleTimer() {
-        idleJob?.cancel()
-        idleJob = null
+        idleJob.getAndSet(null)?.cancel()
     }
 
     fun scheduleIdleDisconnect(timeoutMs: Long) {
-        idleJob?.cancel()
-        idleJob =
-            scope.launch {
+        lateinit var nextJob: Job
+        nextJob =
+            scope.launch(start = CoroutineStart.LAZY) {
                 delay(timeoutMs)
-                if (isUiBackgrounded()) {
+                if (currentCoroutineContext().isActive && isUiBackgrounded() && idleJob.get() === nextJob) {
                     activeSession?.disconnect()
                     onIdleDisconnected()
                 }
             }
+        idleJob.getAndSet(nextJob)?.cancel()
+        nextJob.start()
     }
 
     suspend fun connectFast(
