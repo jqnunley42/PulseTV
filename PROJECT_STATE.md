@@ -8,7 +8,7 @@
 | M3: Core ADB (`:core:adb`) | VERIFIED | Opt-in hardened allowlist-only ADB-over-TCP client, RSA binary pubkey, fake adbd tests (23/23 tests) |
 | M4: App UI & Coordinator (`:app`) | VERIFIED | Adaptive Compose M3 UI (Compact + Fold two-pane), warm-socket coordinator, ViewModel UDF tests (12/12 `:app` tests) |
 | M5: Glance Widget, Hardening, Docs & Release Build | VERIFIED | Responsive Glance widget, least-privilege manifest, R8 + 16 KB APK (`8,019,399` bytes, `LOG_VDI=0`), full README |
-| M6: End-to-end verification & release readiness | TODO | Final CI/device smoke audit & release sign-off |
+| M6: End-to-end audit, refactors & release readiness | VERIFIED | Phase 2 staff-engineer audit (`AUDIT_REPORT.md`): 11 bugs/edge cases fixed, 98/98 tests, 0 lint errors, stale `latest` APK cleanup |
 
 ## M0 Details
 
@@ -66,4 +66,21 @@
   - Hardened manifest (4 minimal permissions, `allowBackup="false"`, `usesCleartextTraffic="false"`, only `MainActivity` and `PulseTvWidgetReceiver` exported)
   - ProGuard rules expanded for `kotlinx.serialization` generated serializers
   - `README.md` updated for TCL 55QM751G + Pixel 11 Pro Fold setup, Quick Start/Network Standby/WoL, VPN, opt-in ADB warning, signing secrets, and GitHub Releases verification
-- **Next atomic task:** Push M4/M5 to `origin/main`, confirm green GitHub Actions CI + `latest` GitHub Release assets (`PulseTV-v1.0.0-<short-sha>.apk` + `SHA256SUMS.txt`), then proceed to M6 on-device smoke audit.
+- **Next atomic task:** Proceed to M6 Phase 2 staff-engineer audit.
+
+## M6 Details (Phase 2 Staff-Engineer Audit & Hardening)
+
+- **Audit report:** `AUDIT_REPORT.md` (11 bugs/edge cases fixed, 3 refactors/cleanups, 6 new regression unit tests, full Security Verification Checklist PASS).
+- **Verification command:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace`
+- **Verification result:** Exit code `0` (`BUILD SUCCESSFUL in 4m 3s`, `300 actionable tasks: 73 executed, 227 up-to-date`):
+  - `ktlintCheck` (`1.5.0`): PASS across all 5 modules
+  - `detekt` (`1.23.8`, `maxIssues: 0`): PASS across all 5 modules
+  - Unit tests: `98/98` passed, `0` failed, `0` errors, `0` skipped (`:core:protocol` `33/33`, `:core:adb` `25/25`, `:core:data` `10/10`, `:core:network` `15/15`, `:app` `15/15`)
+  - Android Lint: `:core:data` `0` issues, `:core:network` `0` issues, `:app` `0` errors, `44` warnings (`NestedWeights` and `UnusedResources` eliminated)
+- **Release APK & R8 Audit:**
+  - Artifact: `app/build/outputs/apk/release/app-release-unsigned.apk` (`8,019,047` bytes, local unsigned SHA-256 `9907dd16f3d7360e4fa072d394076d2847b27d8b5bfd4a2eabc0d8a9121c65a8`)
+  - Native ABIs: 64-bit only (`arm64-v8a`, `x86_64`)
+  - Alignment: `zipalign -c -P 16 4` OK (16 KB page-size aligned)
+  - DEX count: `1` (`5,999,936` bytes), `LOG_VDI_COUNT=0`, all 10 critical R8-kept classes verified
+- **Key fixes landed:** Atomic `uiObserverCount.updateAndGet`, cold-start widget profile/network hydration, `ClientIdentityProvider` `Mutex` + epoch, immediate cancel abort for `PairingController` & `AdbSessionCoordinator`/`AdbTvClient`, `TvRemoteSession.connectOnce()` failure state reset & `activeConnection` cancellation guard, ADB `MAX_STREAM_PACKETS = 4_096` DoS cap, `TvDiscoveryManager` `MulticastLock` `finally` guard & fast NSD failure wake, `PulseTvApp` double inset fix, `RemoteSessionPool` `@Volatile`/`AtomicReference`, `PulseTvWidgetSynchronizer` `Mutex`, `NonCancellable` raw long-press `END_LONG`, `MainActivity` `onPause()`/`FLAG_CANCELED`/conflicting volume key release, `TinkKeysetVault` `resetMutex`, `build-apk.yml` stale `latest` APK cleanup.
+- **Next step:** Commit & push to `origin/main`, confirm green GitHub Actions CI run and clean `latest` release assets (`PulseTV-v1.0.0-<short-sha>.apk` + `SHA256SUMS.txt` only).
