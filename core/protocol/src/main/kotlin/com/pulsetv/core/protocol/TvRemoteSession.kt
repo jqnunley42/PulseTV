@@ -173,11 +173,13 @@ class TvRemoteSession(
         return sendCommandIfReady(messageBuilder.build(), "Sent key event ($keyCode, $direction)")
     }
 
-    /** Launches an app deep link without logging the URI contents. */
+    /** Launches an app deep link or bare package name without logging the URI contents. */
     suspend fun launchAppLink(appLink: String): Boolean {
-        require(appLink.isNotBlank()) { "appLink must not be blank" }
+        val trimmed = appLink.trim()
+        require(trimmed.isNotEmpty()) { "appLink must not be blank" }
+        val normalized = if (trimmed.contains("://")) trimmed else "market://launch?id=$trimmed"
         val launchBuilder = RemoteProto.RemoteAppLinkLaunchRequest.newBuilder()
-        launchBuilder.appLink = appLink
+        launchBuilder.appLink = normalized
         val messageBuilder = RemoteProto.RemoteMessage.newBuilder()
         messageBuilder.setRemoteAppLinkLaunchRequest(launchBuilder.build())
         return sendCommandIfReady(messageBuilder.build(), "Sent app link launch request")
@@ -471,6 +473,8 @@ class TvRemoteSession(
         connection.activeFeatures.set(negotiated)
 
         val deviceInfoBuilder = RemoteProto.RemoteDeviceInfo.newBuilder()
+        deviceInfoBuilder.model = config.deviceModel
+        deviceInfoBuilder.vendor = config.deviceVendor
         deviceInfoBuilder.unknown1 = DEVICE_INFO_UNKNOWN_1
         deviceInfoBuilder.unknown2 = DEVICE_INFO_UNKNOWN_2
         deviceInfoBuilder.packageName = config.packageName

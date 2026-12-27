@@ -1,27 +1,35 @@
 package com.pulsetv.core.protocol
 
+import org.bouncycastle.asn1.DERNull
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
 import org.bouncycastle.asn1.x500.X500NameBuilder
 import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.asn1.x509.KeyUsage
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.cert.X509v3CertificateBuilder
+import org.bouncycastle.operator.ContentSigner
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.RSAKeyGenParameterSpec
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -32,6 +40,7 @@ private const val RSA_KEY_SIZE_BITS = 2048
 private const val SERIAL_RANDOM_BITS = 127
 private const val CLOCK_SKEW_DAYS = 1L
 private const val DEFAULT_VALIDITY_YEARS = 20
+private const val SHA1_ALGORITHM = "SHA-1"
 private const val SHA256_ALGORITHM = "SHA-256"
 private const val SIGNATURE_ALGORITHM = "SHA256withRSA"
 private const val HEX_MASK = 0xFF
@@ -92,9 +101,11 @@ data class ClientIdentity(
         "ClientIdentity(sha256FingerprintHex=$sha256FingerprintHex, privateKey=<redacted>)"
 }
 
-/** Generates self-signed RSA-2048 X.509 client identities without mutating global JCA providers. */
+/**
+ * Generates self-signed RSA-2048 X.509 client identities using standard platform JCA primitives
+ * and direct BouncyCastle ASN.1 builders with zero JCA provider reflection (R8-safe).
+ */
 object ClientIdentityGenerator {
-    private val provider = BouncyCastleProvider()
     private val secureRandom = SecureRandom()
 
     /** Generates a new self-signed RSA-2048 [ClientIdentity] suitable for Android TV mTLS. */
@@ -107,8 +118,8 @@ object ClientIdentityGenerator {
         require(organization.isNotBlank()) { "organization must not be blank" }
         require(validityYears > 0) { "validityYears must be positive" }
 
-        val keyPairGenerator = KeyPairGenerator.getInstance("RSA", provider)
-        keyPairGenerator.initialize(RSA_KEY_SIZE_BITS, secureRandom)
+        val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
+        keyPairGenerator.initialize(RSAKeyGenParameterSpec(RSA_KEY_SIZE_BITS, RSAKeyGenParameterSpec.F4), secureRandom)
         val keyPair = keyPairGenerator.generateKeyPair()
 
         val nameBuilder = X500NameBuilder(BCStyle.INSTANCE)
@@ -119,9 +130,10 @@ object ClientIdentityGenerator {
         val notBefore = Date.from(Instant.now().minus(CLOCK_SKEW_DAYS, ChronoUnit.DAYS))
         val notAfter = Date.from(ZonedDateTime.now(ZoneOffset.UTC).plusYears(validityYears.toLong()).toInstant())
 
-        val extensionUtils = JcaX509ExtensionUtils()
-        val certBuilder = JcaX509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, keyPair.public)
-        certBuilder.addExtension(Extension.basicConstraints, true, BasicConstraints(false))
+        val spki = SubjectPublicKeyInfo.getInstance(keyPair.public.encoded)
+        val skiBytes = MessageDigest.getInstance(SHA1_ALGORITHM).digest(spki.publicKeyData.bytes)
+        val certBuilder = X509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, spki)
+        certBuilder.addExtension(Extension.basicConstraints, false, BasicConstraints(0))
         certBuilder.addExtension(
             Extension.keyUsage,
             true,
@@ -129,18 +141,40 @@ object ClientIdentityGenerator {
         )
         certBuilder.addExtension(Extension.extendedKeyUsage, false, ExtendedKeyUsage(KeyPurposeId.id_kp_clientAuth))
         certBuilder.addExtension(
-            Extension.subjectKeyIdentifier,
+            Extension.subjectAlternativeName,
             false,
-            extensionUtils.createSubjectKeyIdentifier(keyPair.public)
+            GeneralNames(GeneralName(GeneralName.dNSName, commonName))
         )
+        certBuilder.addExtension(Extension.subjectKeyIdentifier, false, SubjectKeyIdentifier(skiBytes))
 
-        val signer = JcaContentSignerBuilder(SIGNATURE_ALGORITHM).setProvider(provider).build(keyPair.private)
-        val certHolder = certBuilder.build(signer)
-        val certificate = JcaX509CertificateConverter().setProvider(provider).getCertificate(certHolder)
+        val certHolder = certBuilder.build(JcaSha256RsaContentSigner(keyPair.private))
+        val certificateBytes = certHolder.encoded
+        val certificate =
+            CertificateFactory
+                .getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(certificateBytes)) as X509Certificate
 
         return ClientIdentity(
             certificateDer = certificate.encoded,
             privateKeyPkcs8 = keyPair.private.encoded
         )
+    }
+
+    private class JcaSha256RsaContentSigner(
+        private val privateKey: PrivateKey
+    ) : ContentSigner {
+        private val buffer = ByteArrayOutputStream()
+        private val algorithmId = AlgorithmIdentifier(PKCSObjectIdentifiers.sha256WithRSAEncryption, DERNull.INSTANCE)
+
+        override fun getAlgorithmIdentifier(): AlgorithmIdentifier = algorithmId
+
+        override fun getOutputStream(): OutputStream = buffer
+
+        override fun getSignature(): ByteArray {
+            val signer = Signature.getInstance(SIGNATURE_ALGORITHM)
+            signer.initSign(privateKey)
+            signer.update(buffer.toByteArray())
+            return signer.sign()
+        }
     }
 }

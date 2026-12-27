@@ -131,4 +131,70 @@ class PairingAndTlsTest {
                 }
             }
         }
+
+    @Test
+    fun generatesCertWithoutBouncyCastleProviderAndCompletesMtlsWithUnrelatedIssuer() =
+        runBlocking {
+            assertEquals(null, java.security.Security.getProvider("BC"))
+            val cert = clientIdentity.x509Certificate
+            assertTrue(cert.basicConstraints >= 0)
+            assertTrue(cert.keyUsage.any { it })
+            assertTrue(cert.extendedKeyUsage.contains("1.3.6.1.5.5.7.3.2"))
+            assertTrue(cert.subjectAlternativeNames != null && cert.subjectAlternativeNames.isNotEmpty())
+            FakeAndroidTvServer(
+                serverIdentity = serverIdentity,
+                advertiseUnrelatedIssuer = true
+            ).use { server ->
+                val port = server.startPairingServer()
+                TvPairingSession(
+                    host = "127.0.0.1",
+                    port = port,
+                    clientIdentity = clientIdentity
+                ).use { session ->
+                    assertTrue(session.startPairing() is PairingStartResult.AwaitingPin)
+                    val pin = checkNotNull(server.expectedPinHex.get())
+                    assertTrue(session.submitPin(pin) is PairingResult.Paired)
+                }
+            }
+        }
+
+    @Test
+    fun pairsWhenTvSendsServerPerspectiveSecretAck() =
+        runBlocking {
+            FakeAndroidTvServer(
+                serverIdentity = serverIdentity,
+                secretAckMode = FakeAndroidTvServer.SecretAckMode.SERVER_PERSPECTIVE
+            ).use { server ->
+                val port = server.startPairingServer()
+                TvPairingSession(
+                    host = "127.0.0.1",
+                    port = port,
+                    clientIdentity = clientIdentity
+                ).use { session ->
+                    assertTrue(session.startPairing() is PairingStartResult.AwaitingPin)
+                    val pin = checkNotNull(server.expectedPinHex.get())
+                    assertTrue(session.submitPin(pin) is PairingResult.Paired)
+                }
+            }
+        }
+
+    @Test
+    fun pairsWhenTvSendsEmptyProto3SecretAck() =
+        runBlocking {
+            FakeAndroidTvServer(
+                serverIdentity = serverIdentity,
+                secretAckMode = FakeAndroidTvServer.SecretAckMode.EMPTY
+            ).use { server ->
+                val port = server.startPairingServer()
+                TvPairingSession(
+                    host = "127.0.0.1",
+                    port = port,
+                    clientIdentity = clientIdentity
+                ).use { session ->
+                    assertTrue(session.startPairing() is PairingStartResult.AwaitingPin)
+                    val pin = checkNotNull(server.expectedPinHex.get())
+                    assertTrue(session.submitPin(pin) is PairingResult.Paired)
+                }
+            }
+        }
 }

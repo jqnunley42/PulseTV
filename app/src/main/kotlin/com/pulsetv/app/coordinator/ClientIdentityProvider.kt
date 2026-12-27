@@ -8,6 +8,7 @@ import com.pulsetv.core.protocol.ClientIdentityGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.security.GeneralSecurityException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 
@@ -45,9 +46,9 @@ internal class ClientIdentityProvider(
         onFingerprintChanged(null)
     }
 
-    private suspend fun generateAndSave(): ClientIdentity? {
-        val generated = ClientIdentityGenerator.generate()
-        return try {
+    private suspend fun generateAndSave(): ClientIdentity? =
+        try {
+            val generated = ClientIdentityGenerator.generate()
             val encoder = Base64.getEncoder()
             repository.saveClientIdentity(
                 StoredClientIdentity(
@@ -59,10 +60,13 @@ internal class ClientIdentityProvider(
             generated
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ignored: GeneralSecurityException) {
+            null
         } catch (ignored: IllegalStateException) {
             null
+        } catch (ignored: IllegalArgumentException) {
+            null
         }
-    }
 
     private fun decode(stored: StoredClientIdentity): ClientIdentity? =
         try {

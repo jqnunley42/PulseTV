@@ -1,5 +1,6 @@
 package com.pulsetv.app.coordinator
 
+import android.util.Log
 import com.pulsetv.core.data.DefaultAppShortcuts
 import com.pulsetv.core.data.PairedTvProfile
 import com.pulsetv.core.data.PulseTvDataContainer
@@ -15,6 +16,7 @@ import com.pulsetv.core.protocol.DEFAULT_REMOTE_PORT
 import com.pulsetv.core.protocol.KeyDirection
 import com.pulsetv.core.protocol.TvKeyCodes
 import com.pulsetv.core.protocol.TvRemoteSession
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +49,14 @@ class TvRemoteCoordinator(
     discoveryManager: TvDiscoveryManager,
     private val wolSender: WakeOnLanSender,
     private val smartWakeCoordinator: SmartWakeCoordinator,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope =
+        CoroutineScope(
+            SupervisorJob() +
+                Dispatchers.IO +
+                CoroutineExceptionHandler { _, throwable ->
+                    Log.e("PulseTV", "Unhandled coordinator error: ${throwable.javaClass.simpleName}")
+                }
+        )
 ) : RemoteCoordinatorPort {
     private val _state = MutableStateFlow(CoordinatorState())
     override val state: StateFlow<CoordinatorState> = _state.asStateFlow()

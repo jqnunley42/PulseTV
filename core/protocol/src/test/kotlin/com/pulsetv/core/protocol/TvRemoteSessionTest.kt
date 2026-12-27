@@ -46,6 +46,10 @@ class TvRemoteSessionTest {
                     val info = it.telemetry.value.deviceInfo
                     assertEquals("QM751G", info?.model)
                     assertEquals("TCL", info?.vendor)
+                    assertEquals(1, server.receivedConfigures.size)
+                    val clientInfo = server.receivedConfigures[0].deviceInfo
+                    assertEquals("Pixel 11 Pro Fold", clientInfo.model)
+                    assertEquals("Google", clientInfo.vendor)
                 }
             }
             scope.cancel()
@@ -222,6 +226,22 @@ class TvRemoteSessionTest {
             scope.cancel()
         }
 
+    @Test
+    fun normalizesBarePackageNameToMarketLaunchUri() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            FakeAndroidTvServer(serverIdentity = serverIdentity).use { server ->
+                val port = server.startRemoteServer()
+                TvRemoteSession(config = testConfig(port = port, autoReconnect = false), scope = scope).use { session ->
+                    assertTrue(session.connectOnce())
+                    assertTrue(session.launchAppLink("com.android.tv.settings"))
+                    awaitCondition { server.receivedAppLinks.size == 1 }
+                    assertEquals("market://launch?id=com.android.tv.settings", server.receivedAppLinks[0])
+                }
+            }
+            scope.cancel()
+        }
+
     private fun isInitialTelemetryLoaded(telemetry: TvTelemetryState): Boolean {
         val volume = telemetry.volume
         return telemetry.isAwake == true && volume != null && volume.level == 25
@@ -352,6 +372,8 @@ class TvRemoteSessionTest {
             socketReadTimeoutMs = 500,
             watchdogTimeoutMs = 5_000L,
             watchdogPollIntervalMs = 100L,
+            deviceModel = "Pixel 11 Pro Fold",
+            deviceVendor = "Google",
             autoReconnect = autoReconnect
         )
 

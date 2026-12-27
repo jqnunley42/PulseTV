@@ -12,11 +12,13 @@ import com.pulsetv.core.protocol.DEFAULT_REMOTE_PORT
 import com.pulsetv.core.protocol.PairingResult
 import com.pulsetv.core.protocol.PairingStartResult
 import com.pulsetv.core.protocol.TvPairingSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -148,7 +150,17 @@ internal class PairingController(
                 return
             }
             onStateChange(current.copy(isSubmitting = true, pinError = null))
-            handlePinResult(session.submitPin(normalized), meta, current)
+            val result =
+                try {
+                    session.submitPin(normalized)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: GeneralSecurityException) {
+                    PairingResult.Failed("Certificate verification failed (${ex.javaClass.simpleName}).", ex)
+                } catch (ex: IllegalStateException) {
+                    PairingResult.Failed("Pairing session error (${ex.javaClass.simpleName}).", ex)
+                }
+            handlePinResult(result, meta, current)
         }
     }
 
@@ -178,11 +190,7 @@ internal class PairingController(
             )
             return
         }
-        val identity = clientIdentityProvider()
-        if (identity == null) {
-            onStateChange(PairingUiState.Failed("Security keystore reset required before pairing.", host))
-            return
-        }
+        val identity = resolveClientIdentity(host) ?: return
         if (cancelEpoch.get() != requestEpoch) return
         onStateChange(PairingUiState.Connecting(host, displayName))
         val session =
@@ -259,6 +267,27 @@ internal class PairingController(
             }
         }
     }
+
+    private suspend fun resolveClientIdentity(host: String): ClientIdentity? =
+        try {
+            val identity = clientIdentityProvider()
+            if (identity == null) {
+                onStateChange(PairingUiState.Failed("Security keystore reset required before pairing.", host))
+            }
+            identity
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: GeneralSecurityException) {
+            onStateChange(
+                PairingUiState.Failed("Failed to load client certificate (${ex.javaClass.simpleName}).", host)
+            )
+            null
+        } catch (ex: IllegalStateException) {
+            onStateChange(
+                PairingUiState.Failed("Failed to load client identity (${ex.javaClass.simpleName}).", host)
+            )
+            null
+        }
 
     private fun closeLocked() {
         val old = activeSession

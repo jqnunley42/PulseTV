@@ -89,3 +89,18 @@ During the audit, **11 concrete bugs/edge cases** were uncovered and fixed (plus
   - DEX count: `1` (`classes.dex`, `5,999,936` bytes)
   - `Log.v/d/i` call sites: `0`
   - R8 kept classes verified: `AeadConfig`, `AesGcmKeyManager`, `WidgetSnapshot$$serializer`, `AppShortcut$$serializer`, `PairedTvProfile$$serializer`, `UserPreferences$$serializer`, `PulseTvWidgetActionCallback`, `PulseTvWidgetReceiver`, `PairingProto$OuterMessage`, `RemoteProto$RemoteMessage`
+
+---
+
+## 6. Post-Field-Test Hotfix Addendum (Pairing Crash & Real-Device Compatibility)
+
+During first real-device testing on a Pixel 11 Pro Fold against two LAN TVs (`192.168.50.18` and `192.168.50.101`, with and without MAC address), tapping **Start Pairing** crashed immediately before any network traffic left the phone.
+
+- **Primary Root Cause:** R8 stripped `BouncyCastleProvider`'s reflection-loaded mapping classes (`RSA$Mappings`, `X509$Mappings`, `SHA256$Mappings`, confirmed in `app/build/outputs/mapping/release/usage.txt`), causing `NoSuchAlgorithmException` inside `ClientIdentityGenerator.generate()` on an uncaught `Dispatchers.IO` coroutine.
+- **Additional Real-Device Compatibility Fixes:**
+  1. Removed `BouncyCastleProvider` completely in `ClientIdentityGenerator.kt` (platform JCA + direct ASN.1 `X509v3CertificateBuilder` + `JcaSha256RsaContentSigner`); verified `0` `BouncyCastleProvider` references remain in release DEX.
+  2. Replaced `PKCS12` `KeyManagerFactory` in `TvTlsContextFactory.kt` with `ClientIdentityKeyManager` (`X509ExtendedKeyManager`) ignoring TV `CertificateRequest` issuers, switched to `SSLContext.getInstance("TLS")`, and preserved TLS 1.2 fallback suites sorted with AEAD first.
+  3. Switched `pairingmessage.proto` to `proto3`, updated `TvPairingSession.kt` to accept server-perspective or empty `SecretAck {}` and empty `Options` encodings, and wrapped pairing boundaries cleanly.
+  4. Populated `RemoteDeviceInfo.model`/`vendor` (`Build.MODEL`/`Build.MANUFACTURER`) and normalized bare package names in `TvRemoteSession.launchAppLink` to `market://launch?id=<pkg>`.
+  5. Added `CoroutineExceptionHandler` on `PulseTvApplication.appScope` and `TvRemoteCoordinator` default scope, guarded `ClientIdentityProvider` and `PairingController`, and added BouncyCastle ASN.1/cert/operator R8 keep rules.
+- **Updated Verification:** `104/104` unit tests passing (`:core:protocol` 37, `:core:adb` 25, `:core:data` 10, `:core:network` 15, `:app` 17), `ktlintCheck` PASS, `detekt` PASS, `lintDebug` 0 errors, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` DEX occurrences `0`, `Log.v/d/i` call sites `0`, unsigned release APK `8.7M` (SHA-256 `eaba3e7dff05a4128ae471ad36f2250b6c31c922503e84dbac68c0ac0e6671ef`).

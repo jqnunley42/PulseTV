@@ -1,5 +1,6 @@
 package com.pulsetv.app.coordinator
 
+import android.os.Build
 import com.pulsetv.core.data.PairedTvProfile
 import com.pulsetv.core.network.WifiTransportMonitor
 import com.pulsetv.core.protocol.ClientIdentity
@@ -125,7 +126,9 @@ internal class RemoteSessionPool(
                     clientIdentity = identity,
                     expectedServerPin =
                         ServerCertificatePin.fromHex(profile.pinnedCertSha256Hex, profile.pinnedSpkiSha256Hex),
-                    enableIme = enableIme
+                    enableIme = enableIme,
+                    deviceModel = Build.MODEL.orEmpty().ifBlank { "Pixel" },
+                    deviceVendor = Build.MANUFACTURER.orEmpty().ifBlank { "Google" }
                 )
             val created =
                 TvRemoteSession(

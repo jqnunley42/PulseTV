@@ -4,23 +4,24 @@ import java.io.Closeable
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
+import java.security.Principal
+import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
-import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
 
 private const val SHA256_BYTES = 32
 private const val HEX_CHARS_PER_BYTE = 2
 private const val HEX_RADIX = 16
-private const val EPHEMERAL_PASSWORD_CHARS = 24
 private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
 /** SHA-256 certificate pin (and optional SPKI SHA-256 pin) captured during explicit user-verified TV pairing. */
@@ -178,53 +179,33 @@ class TofuPinnedTrustManager(
 object TvTlsContextFactory {
     val ALLOWED_TLS_PROTOCOLS: Set<String> = setOf("TLSv1.3", "TLSv1.2")
 
-    private val PREFERRED_CIPHER_SUITES: Set<String> =
-        setOf(
-            "TLS_AES_256_GCM_SHA384",
-            "TLS_AES_128_GCM_SHA256",
-            "TLS_CHACHA20_POLY1305_SHA256",
-            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
-            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
-            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
-        )
-
     private val DISALLOWED_CIPHER_MARKERS: List<String> =
-        listOf("RC4", "DES", "NULL", "EXPORT", "anon", "MD5", "SSL", "_CBC_")
+        listOf("NULL", "EXPORT", "anon", "RC4", "DES", "3DES", "MD5")
 
     private val secureRandom = SecureRandom()
 
-    /** Builds an mTLS [SSLContext] presenting [clientIdentity] and validating peers with [trustManager]. */
+    /**
+     * Builds an mTLS [SSLContext] presenting [clientIdentity] via [ClientIdentityKeyManager]
+     * (bypassing Android `BCPKCS12KeyStore` password bugs and `CertificateRequest` issuer filtering)
+     * and validating peers with [trustManager].
+     */
     fun createSslContext(
         clientIdentity: ClientIdentity,
         trustManager: X509TrustManager
     ): SSLContext {
-        val password = generateEphemeralPassword()
-        try {
-            val keyStore = KeyStore.getInstance("PKCS12")
-            keyStore.load(null, password)
-            keyStore.setKeyEntry(
-                "pulsetv-client",
-                clientIdentity.privateKey,
-                password,
-                arrayOf(clientIdentity.x509Certificate)
+        val keyManager =
+            ClientIdentityKeyManager(
+                certificate = clientIdentity.x509Certificate,
+                privateKey = clientIdentity.privateKey
             )
-            val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            keyManagerFactory.init(keyStore, password)
-
-            val sslContext = createPreferredSslContext()
-            sslContext.init(keyManagerFactory.keyManagers, arrayOf(trustManager), secureRandom)
-            return sslContext
-        } finally {
-            password.fill('\u0000')
-        }
+        val sslContext = createPreferredSslContext()
+        sslContext.init(arrayOf(keyManager), arrayOf(trustManager), secureRandom)
+        return sslContext
     }
 
     /**
      * Opens a TCP socket via [socketFactory], upgrades it to TLS via [sslContext], enforces modern
-     * protocols and cipher suites, completes the TLS handshake, and closes sockets cleanly on any error.
+     * protocols and non-broken cipher suites, completes the TLS handshake, and closes sockets cleanly on any error.
      */
     fun connectSslSocket(
         socketFactory: SocketFactory,
@@ -264,9 +245,13 @@ object TvTlsContextFactory {
 
     private fun createPreferredSslContext(): SSLContext =
         try {
-            SSLContext.getInstance("TLSv1.3")
+            SSLContext.getInstance("TLS")
         } catch (ignored: NoSuchAlgorithmException) {
-            SSLContext.getInstance("TLSv1.2")
+            try {
+                SSLContext.getInstance("TLSv1.3")
+            } catch (ignoredFallback: NoSuchAlgorithmException) {
+                SSLContext.getInstance("TLSv1.2")
+            }
         }
 
     private fun configureSocketSecurity(socket: SSLSocket) {
@@ -276,31 +261,76 @@ object TvTlsContextFactory {
         }
         socket.enabledProtocols = enabledProtocols.toTypedArray()
 
-        val preferred = socket.supportedCipherSuites.filter { it in PREFERRED_CIPHER_SUITES }
-        val chosenCiphers =
-            if (preferred.isNotEmpty()) {
-                preferred
-            } else {
-                socket.supportedCipherSuites.filter { suite ->
+        val baseCiphers = socket.enabledCipherSuites.ifEmpty { socket.supportedCipherSuites }
+        val filteredCiphers =
+            baseCiphers
+                .filter { suite ->
                     DISALLOWED_CIPHER_MARKERS.none { marker -> suite.contains(marker, ignoreCase = true) }
+                }.sortedByDescending { suite ->
+                    suite.contains("GCM", ignoreCase = true) || suite.contains("CHACHA20", ignoreCase = true)
                 }
-            }
-        if (chosenCiphers.isEmpty()) {
+        if (filteredCiphers.isEmpty()) {
             throw IOException("No acceptable modern TLS cipher suite available")
         }
-        socket.enabledCipherSuites = chosenCiphers.toTypedArray()
-
-        // Android TV devices are reached by LAN IP with self-signed certs; identity is anchored by
-        // TofuPinnedTrustManager (port 6466) or interactive 6-hex-char pairing PIN (port 6467).
-        val params = socket.sslParameters
-        params.endpointIdentificationAlgorithm = ""
-        socket.sslParameters = params
+        socket.enabledCipherSuites = filteredCiphers.toTypedArray()
     }
 
-    private fun generateEphemeralPassword(): CharArray {
-        val randomBytes = ByteArray(EPHEMERAL_PASSWORD_CHARS)
-        secureRandom.nextBytes(randomBytes)
-        return randomBytes.toLowerHex().toCharArray()
+    /**
+     * Always presents the app's self-signed RSA client certificate during mTLS regardless of any
+     * unrelated CA issuer DNs advertised by an Android TV's `CertificateRequest` message.
+     */
+    private class ClientIdentityKeyManager(
+        private val certificate: X509Certificate,
+        private val privateKey: PrivateKey
+    ) : X509ExtendedKeyManager() {
+        override fun getClientAliases(
+            keyType: String?,
+            issuers: Array<out Principal>?
+        ): Array<String>? = if (matchesRsa(keyType)) arrayOf(CLIENT_ALIAS) else null
+
+        override fun chooseClientAlias(
+            keyType: Array<out String>?,
+            issuers: Array<out Principal>?,
+            socket: Socket?
+        ): String? =
+            if (keyType.isNullOrEmpty() || keyType.any(::matchesRsa)) {
+                CLIENT_ALIAS
+            } else {
+                null
+            }
+
+        override fun chooseEngineClientAlias(
+            keyType: Array<out String>?,
+            issuers: Array<out Principal>?,
+            engine: SSLEngine?
+        ): String? =
+            if (keyType.isNullOrEmpty() || keyType.any(::matchesRsa)) {
+                CLIENT_ALIAS
+            } else {
+                null
+            }
+
+        override fun getServerAliases(
+            keyType: String?,
+            issuers: Array<out Principal>?
+        ): Array<String>? = null
+
+        override fun chooseServerAlias(
+            keyType: String?,
+            issuers: Array<out Principal>?,
+            socket: Socket?
+        ): String? = null
+
+        override fun getCertificateChain(alias: String?): Array<X509Certificate>? =
+            if (alias == CLIENT_ALIAS) arrayOf(certificate) else null
+
+        override fun getPrivateKey(alias: String?): PrivateKey? = if (alias == CLIENT_ALIAS) privateKey else null
+
+        private fun matchesRsa(keyType: String?): Boolean = keyType == null || keyType.equals("RSA", ignoreCase = true)
+
+        companion object {
+            private const val CLIENT_ALIAS = "pulsetv-client"
+        }
     }
 }
 

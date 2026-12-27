@@ -177,6 +177,8 @@ data class RemoteSessionConfig(
     val watchdogPollIntervalMs: Long = 2_000L,
     val packageName: String = "com.pulsetv.app",
     val appVersion: String = "1.0.0",
+    val deviceModel: String = "PulseTV",
+    val deviceVendor: String = "Google",
     val autoReconnect: Boolean = true
 ) {
     init {

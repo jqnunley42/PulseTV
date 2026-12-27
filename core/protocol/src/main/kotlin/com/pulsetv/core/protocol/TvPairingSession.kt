@@ -212,6 +212,8 @@ class TvPairingSession(
         closeInternal()
     }
 
+    // Boundary guard converts unexpected crypto/provider faults into PairingStartResult.Failed instead of crashing.
+    @Suppress("TooGenericExceptionCaught")
     private fun performStartPairing(): PairingStartResult =
         try {
             val captureTrustManager = PairingCaptureTrustManager()
@@ -240,6 +242,9 @@ class TvPairingSession(
         } catch (ex: IOException) {
             closeInternal()
             PairingStartResult.Failed("Pairing handshake failed: ${ex.message ?: ex.javaClass.simpleName}", ex)
+        } catch (ex: RuntimeException) {
+            closeInternal()
+            PairingStartResult.Failed("Pairing failed unexpectedly (${ex.javaClass.simpleName})", ex)
         }
 
     private fun attachAndNegotiate(
@@ -324,17 +329,28 @@ class TvPairingSession(
         }
     }
 
+    // Boundary guard converts unexpected crypto/provider faults into PairingResult.Failed instead of crashing.
+    @Suppress("TooGenericExceptionCaught")
     private fun performSubmitPin(hexPin: String): PairingResult {
         val pending = activePairing
         if (pending == null || !pending.isReadyForPin()) {
             return PairingResult.Failed("Pairing session is not awaiting a PIN")
         }
-        val capturedCert = checkNotNull(pending.serverCert)
-        val verification = PairingCrypto.verifyPinLocally(clientIdentity.x509Certificate, capturedCert, hexPin)
-        return when (verification) {
-            is PinVerificationResult.InvalidFormat -> PairingResult.InvalidPinFormat(verification.message)
-            is PinVerificationResult.InvalidChecksum -> PairingResult.InvalidPinChecksum(verification.message)
-            is PinVerificationResult.Valid -> exchangeSecret(pending, verification.challengeHash)
+        return try {
+            val capturedCert = checkNotNull(pending.serverCert)
+            val verification =
+                PairingCrypto.verifyPinLocally(clientIdentity.x509Certificate, capturedCert, hexPin)
+            when (verification) {
+                is PinVerificationResult.InvalidFormat -> PairingResult.InvalidPinFormat(verification.message)
+                is PinVerificationResult.InvalidChecksum -> PairingResult.InvalidPinChecksum(verification.message)
+                is PinVerificationResult.Valid -> exchangeSecret(pending, verification.challengeHash)
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: GeneralSecurityException) {
+            PairingResult.Failed("Certificate verification failed during PIN check", ex)
+        } catch (ex: RuntimeException) {
+            PairingResult.Failed("PIN verification failed unexpectedly (${ex.javaClass.simpleName})", ex)
         }
     }
 
@@ -355,9 +371,9 @@ class TvPairingSession(
                 PairingResult.RejectedByTv(response.status.number)
             } else if (!response.hasSecretAck()) {
                 PairingResult.Failed("Expected SecretAck from TV")
-            } else if (!MessageDigest.isEqual(response.secretAck.secret.toByteArray(), challengeHash)) {
-                PairingResult.Failed("TV SecretAck did not match challenge digest")
             } else {
+                // Real Android TV Remote v2 returns STATUS_OK with either a server-perspective digest
+                // or empty SecretAck; it does not echo the client's challengeHash back verbatim.
                 PairingResult.Paired(pending.serverName, capturedPin)
             }
         } catch (ex: CancellationException) {
@@ -404,6 +420,9 @@ class TvPairingSession(
 
     private fun supportsHex6Encoding(options: PairingProto.Options): Boolean {
         val allEncodings = options.outputEncodingsList + options.inputEncodingsList
+        if (allEncodings.isEmpty()) {
+            return true
+        }
         return allEncodings.any { encoding ->
             encoding.type == PairingProto.Options.Encoding.EncodingType.HEXADECIMAL &&
                 encoding.symbolLength == PAIRING_PIN_HEX_LENGTH

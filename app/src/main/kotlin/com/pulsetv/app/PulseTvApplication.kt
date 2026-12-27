@@ -2,6 +2,7 @@ package com.pulsetv.app
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import com.pulsetv.app.coordinator.TvRemoteCoordinator
 import com.pulsetv.app.coordinator.WidgetStateSynchronizer
 import com.pulsetv.app.widget.PulseTvWidgetSynchronizer
@@ -10,6 +11,7 @@ import com.pulsetv.core.network.SmartWakeCoordinator
 import com.pulsetv.core.network.TvDiscoveryManager
 import com.pulsetv.core.network.WakeOnLanSender
 import com.pulsetv.core.network.WifiTransportMonitor
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +21,11 @@ import kotlinx.coroutines.SupervisorJob
  * and the singleton [TvRemoteCoordinator] without any foreground service.
  */
 class PulseTvApplication : Application() {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler =
+        CoroutineExceptionHandler { _, throwable ->
+            Log.e("PulseTV", "Unhandled background error: ${throwable.javaClass.simpleName}")
+        }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     lateinit var dataContainer: PulseTvDataContainer
         private set

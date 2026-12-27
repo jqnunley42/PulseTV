@@ -45,8 +45,22 @@ class FakeAndroidTvServer(
     private val fragmentOneByteAtATime: Boolean = false,
     private val sendInitialTelemetry: Boolean = true,
     private val forceBadSecretStatus: Boolean = false,
-    private val acceptRemoteHandshake: Boolean = true
+    private val acceptRemoteHandshake: Boolean = true,
+    private val secretAckMode: SecretAckMode = SecretAckMode.ECHO_CLIENT,
+    private val advertiseUnrelatedIssuer: Boolean = false
 ) : Closeable {
+    enum class SecretAckMode {
+        ECHO_CLIENT,
+        SERVER_PERSPECTIVE,
+        EMPTY
+    }
+
+    private val unrelatedCaCert: X509Certificate? =
+        if (advertiseUnrelatedIssuer) {
+            ClientIdentityGenerator.generate(commonName = "UnrelatedTV-CA").x509Certificate
+        } else {
+            null
+        }
     private val activeIdentity = AtomicReference(serverIdentity)
     private val serverSocketRef = AtomicReference<SSLServerSocket?>(null)
     private val currentClient = AtomicReference<SSLSocket?>(null)
@@ -212,13 +226,15 @@ class FakeAndroidTvServer(
         val configAckMsg = basePairingBuilder().setConfigurationAck(PairingProto.ConfigurationAck.getDefaultInstance())
         writePairingMessage(out, configAckMsg.build())
 
-        readPairingSecretAndReply(inp, out, expectedHash)
+        readPairingSecretAndReply(inp, out, expectedHash, clientCert, serverCert)
     }
 
     private fun readPairingSecretAndReply(
         inp: InputStream,
         out: OutputStream,
-        expectedHash: ByteArray
+        expectedHash: ByteArray,
+        clientCert: X509Certificate,
+        serverCert: X509Certificate
     ) {
         val secretMessage =
             try {
@@ -232,9 +248,23 @@ class FakeAndroidTvServer(
         val matches = !forceBadSecretStatus && MessageDigest.isEqual(secretBytes, expectedHash)
         val reply =
             if (matches) {
-                val ackBuilder = PairingProto.SecretAck.newBuilder()
-                ackBuilder.secret = ByteString.copyFrom(secretBytes)
-                basePairingBuilder().setSecretAck(ackBuilder.build()).build()
+                val secretAck =
+                    when (secretAckMode) {
+                        SecretAckMode.ECHO_CLIENT ->
+                            PairingProto.SecretAck
+                                .newBuilder()
+                                .setSecret(ByteString.copyFrom(secretBytes))
+                                .build()
+                        SecretAckMode.SERVER_PERSPECTIVE -> {
+                            val serverHash = PairingCrypto.computeChallengeHash(serverCert, clientCert, pinNonce)
+                            PairingProto.SecretAck
+                                .newBuilder()
+                                .setSecret(ByteString.copyFrom(serverHash))
+                                .build()
+                        }
+                        SecretAckMode.EMPTY -> PairingProto.SecretAck.getDefaultInstance()
+                    }
+                basePairingBuilder().setSecretAck(secretAck).build()
             } else {
                 val errBuilder = PairingProto.OuterMessage.newBuilder()
                 errBuilder.protocolVersion = 2
@@ -423,7 +453,8 @@ class FakeAndroidTvServer(
                     // Unused on server side.
                 }
 
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                override fun getAcceptedIssuers(): Array<X509Certificate> =
+                    unrelatedCaCert?.let { arrayOf(it) } ?: emptyArray()
             }
 
         // Prime KeyStore/KeyManagerFactory class availability identically to production path.

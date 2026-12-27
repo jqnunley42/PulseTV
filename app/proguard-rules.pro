@@ -21,7 +21,10 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 
-# BouncyCastle optional JDK references absent on Android
+# BouncyCastle ASN.1/X.509 builders & optional JDK references absent on Android
+-keep class org.bouncycastle.asn1.** { *; }
+-keep class org.bouncycastle.cert.** { *; }
+-keep class org.bouncycastle.operator.** { *; }
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
 -dontwarn java.lang.management.**
