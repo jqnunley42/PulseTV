@@ -26,6 +26,23 @@
 -dontwarn javax.naming.**
 -dontwarn java.lang.management.**
 
+# kotlinx.serialization runtime & generated serializers
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.pulsetv.**$$serializer { *; }
+-keepclassmembers class com.pulsetv.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.pulsetv.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
 # Strip verbose, debug, and info logs from release builds
 -assumenosideeffects class android.util.Log {
     public static int v(...);

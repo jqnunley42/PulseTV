@@ -6,9 +6,9 @@
 | M1: Core protocol & pairing (`:core:protocol`) | VERIFIED | Android TV Remote v2 protobufs, Pairing v2 TOFU, TLS pinning, fake TLS server tests (32/32 tests) |
 | M2: Core data & network (`:core:data`, `:core:network`) | VERIFIED | Tink AES-256-GCM vault, DataStore repos, Wi-Fi socket binding, 3-tier discovery, smart WoL (25/25 tests) |
 | M3: Core ADB (`:core:adb`) | VERIFIED | Opt-in hardened allowlist-only ADB-over-TCP client, RSA binary pubkey, fake adbd tests (23/23 tests) |
-| M4: App UI & Glance widgets (`:app`) | TODO | Jetpack Compose Material 3 remote UI, adaptive layouts, widgets |
-| M5: Polish, documentation & release hardening | TODO | README enrichment, accessibility, final verification |
-| M6: End-to-end verification & release readiness | TODO | Full CI, APK verification, release audit |
+| M4: App UI & Coordinator (`:app`) | VERIFIED | Adaptive Compose M3 UI (Compact + Fold two-pane), warm-socket coordinator, ViewModel UDF tests (12/12 `:app` tests) |
+| M5: Glance Widget, Hardening, Docs & Release Build | VERIFIED | Responsive Glance widget, least-privilege manifest, R8 + 16 KB APK (`8,019,399` bytes, `LOG_VDI=0`), full README |
+| M6: End-to-end verification & release readiness | TODO | Final CI/device smoke audit & release sign-off |
 
 ## M0 Details
 
@@ -26,8 +26,8 @@
 - **Verification result:** Exit code `0` (`BUILD SUCCESSFUL in 26s`, `176 actionable tasks: 19 executed, 157 up-to-date`):
   - `ktlintCheck`: PASS across all 5 modules
   - `detekt`: PASS (`maxIssues: 0`) across all 5 modules
-  - Unit tests: `5/5` passed, `0` failed, `0` skipped (`:core:protocol:test` 1/1, `:core:adb:test` 1/1, `:core:data:testDebugUnitTest` 1/1, `:core:network:testDebugUnitTest` 1/1, `:app:testDebugUnitTest` 1/1)
-  - Android Lint: `:core:data:lintDebug` `No issues found.`, `:core:network:lintDebug` `No issues found.`, `:app:lintDebug` `0 errors, 44 warnings` (36 `GradleDependency`, 6 `AndroidGradlePluginVersion`, 1 `UnusedAttribute` on `enableOnBackInvokedCallback` for API 33+, and 1 upstream `TrustAllX509TrustManager` in `bcpkix-jdk18on-1.80.jar`)
+  - Unit tests: `5/5` passed, `0` failed, `0` skipped
+  - Android Lint: `:core:data:lintDebug` `No issues found.`, `:core:network:lintDebug` `No issues found.`, `:app:lintDebug` `0 errors, 44 warnings`
 
 ## Wave 2 Details (M1, M2, M3)
 
@@ -40,23 +40,30 @@
     - `:core:adb:test`: `23/23` (`AdbModuleTest`: 1, `AdbProtocolCodecTest`: 8, `AdbTvClientTest`: 8, `AdbValidatorTest`: 6)
     - `:core:data:testDebugUnitTest`: `10/10` (`DataModuleTest`: 1, `PreferencesRepositoryTest`: 4, `TinkAndVaultRepositoriesTest`: 5)
     - `:core:network:testDebugUnitTest`: `15/15` (`NetworkModuleTest`: 1, `RoamingEventCoalescerTest`: 3, `SmartWakeCoordinatorTest`: 5, `SubnetScannerTest`: 3, `WakeOnLanPacketTest`: 3)
-  - Android Lint: `:core:data:lintDebug` `0 fatal, 0 errors, 0 warnings`, `:core:network:lintDebug` `0 fatal, 0 errors, 0 warnings`, `:app:lintDebug` `0 fatal, 0 errors, 44 warnings` (same M0 baseline)
-- **Compatibility note:** Placeholder `*Module.kt` markers and their 1-line tests remain in each `:core:*` module because `app/src/test/kotlin/com/pulsetv/app/PulseTvAppTest.kt` references `<Module>.NAME`.
+  - Android Lint: `:core:data:lintDebug` `0 fatal, 0 errors, 0 warnings`, `:core:network:lintDebug` `0 fatal, 0 errors, 0 warnings`, `:app:lintDebug` `0 fatal, 0 errors, 44 warnings`
+- **Atomic commits:** M1 `0dac400`, M2 `26b545a`, M3 `da37bd3`
 
-### M1: `:core:protocol` (`com.pulsetv.core.protocol`)
-- `core/protocol/src/main/proto/{pairingmessage,remotemessage}.proto` (lite Java+Kotlin codegen)
-- `VarintFrameCodec.kt`, `ClientIdentityGenerator.kt`, `TvTlsContextFactory.kt`, `TvPairingSession.kt`, `RemoteModels.kt`, `ReconnectBackoff.kt`, `TvRemoteSession.kt`
-- Tests: `FakeAndroidTvServer.kt`, `VarintFrameCodecTest.kt`, `PairingAndTlsTest.kt`, `TvRemoteSessionTest.kt`, `ReconnectBackoffTest.kt`
+## Wave 3 Details (M4, M5)
 
-### M2: `:core:data` (`com.pulsetv.core.data`) & `:core:network` (`com.pulsetv.core.network`)
-- `:core:data`: `CipherEngine.kt`, `TinkKeysetVault.kt`, `DataModels.kt`, `EncryptedKeyValueStore.kt`, `TvProfileRepository.kt`, `IdentityVaultRepository.kt`, `PreferencesRepository.kt`, `PulseTvDataContainer.kt`
-- `:core:data` tests: `TinkAndVaultRepositoriesTest.kt`, `PreferencesRepositoryTest.kt`
-- `:core:network`: `AndroidManifest.xml` (`ACCESS_NETWORK_STATE`), `NetworkModels.kt`, `WifiTransportMonitor.kt`, `TvDiscoveryManager.kt`, `WakeOnLanSender.kt`, `SmartWakeCoordinator.kt`
-- `:core:network` tests: `WakeOnLanPacketTest.kt`, `SmartWakeCoordinatorTest.kt`, `RoamingEventCoalescerTest.kt`, `SubnetScannerTest.kt`
-
-### M3: `:core:adb` (`com.pulsetv.core.adb`)
-- `AdbValidator.kt`, `AdbProtocolCodec.kt`, `AdbIdentity.kt`, `AdbTvClient.kt` (allowlist-only; zero arbitrary shell API)
-- Tests: `FakeAdbServer.kt`, `AdbValidatorTest.kt`, `AdbProtocolCodecTest.kt`, `AdbTvClientTest.kt`
-
-- **Next atomic task:** Implement Wave 3 / M4 (`:app` Jetpack Compose Material 3 remote UI, adaptive layouts, pairing flow, settings, and Glance widgets).
-
+- **Verification command:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace`
+- **Verification result:** Exit code `0` (`BUILD SUCCESSFUL in 3m 41s`, `300 actionable tasks: 27 executed, 273 up-to-date`):
+  - `ktlintCheck` (1.5.0): PASS across all 5 modules
+  - `detekt` (1.23.8, `maxIssues: 0`): PASS across all 5 modules
+  - Unit tests: `92/92` passed, `0` failed, `0` skipped (`:core:protocol:test` 32/32, `:core:adb:test` 23/23, `:core:data:testDebugUnitTest` 10/10, `:core:network:testDebugUnitTest` 15/15, `:app:testDebugUnitTest` 12/12 [`PulseTvAppTest`: 1, `RemoteViewModelTest`: 11])
+  - Android Lint: `:core:data:lintDebug` `No issues found.`, `:core:network:lintDebug` `No issues found.`, `:app:lintDebug` `0 errors, 46 warnings` (36 `GradleDependency`, 6 `AndroidGradlePluginVersion`, 1 `NestedWeights`, 1 `TrustAllX509TrustManager` in upstream `bcpkix-jdk18on-1.80.jar`, 1 `UnusedAttribute`, 1 `UnusedResources`)
+- **Release APK & R8 Audit:**
+  - Artifact: `app/build/outputs/apk/release/app-release-unsigned.apk` (`8,019,399` bytes / `7.7M`, local unsigned SHA-256 `074584c89bbc41c3ef681f1f8874f8dbcd8229972753cb5de252ac0f17e91151`)
+  - Native ABIs: 64-bit only (`arm64-v8a`, `x86_64`; `libandroidx.graphics.path.so`, `libdatastore_shared_counter.so`); zero 32-bit `.so`
+  - Alignment: `zipalign -c -P 16 4` OK (16 KB page-size aligned)
+  - DEX count: `1`
+  - R8 kept classes verified via `dexdump`: `AeadConfig`, `AesGcmKeyManager`, `WidgetSnapshot$$serializer`, `AppShortcut$$serializer`, `PairedTvProfile$$serializer`, `UserPreferences$$serializer`, `PulseTvWidgetActionCallback`, `PulseTvWidgetReceiver`, `PairingProto$OuterMessage`, `RemoteProto$RemoteMessage`
+  - Log stripping verified: `0` `android.util.Log.v/d/i` call sites in release DEX
+- **M4 (`app/src/main/kotlin/com/pulsetv/app/{PulseTvApplication.kt,MainActivity.kt,coordinator/**,ui/**}`, `RemoteViewModelTest.kt`):**
+  - Warm-socket pool (no foreground service, 90 s idle timer, debounced roaming reconnect, 2.5 s cold widget connect w/ cellular fallback, 2-step Smart WoL, opt-in ADB panel)
+  - Adaptive Compose M3 UI (Compact cover + Fold two-pane, 4 themes incl. AMOLED, Basic + 10-section searchable Advanced mode, Pairing & Settings sheets w/ ADB warning gate, hardware volume intercept)
+- **M5 (`app/src/main/kotlin/com/pulsetv/app/widget/**`, `app/src/main/res/**`, `app/src/main/AndroidManifest.xml`, `app/proguard-rules.pro`, `README.md`):**
+  - Responsive Glance widget (`SizeMode.Responsive`, Material You opacity `30..100%`, persisted JSON snapshot, `updatePeriodMillis="0"`, `PulseTvWidgetSynchronizer.register(this)` wired in `PulseTvApplication.onCreate()`)
+  - Hardened manifest (4 minimal permissions, `allowBackup="false"`, `usesCleartextTraffic="false"`, only `MainActivity` and `PulseTvWidgetReceiver` exported)
+  - ProGuard rules expanded for `kotlinx.serialization` generated serializers
+  - `README.md` updated for TCL 55QM751G + Pixel 11 Pro Fold setup, Quick Start/Network Standby/WoL, VPN, opt-in ADB warning, signing secrets, and GitHub Releases verification
+- **Next atomic task:** Push M4/M5 to `origin/main`, confirm green GitHub Actions CI + `latest` GitHub Release assets (`PulseTV-v1.0.0-<short-sha>.apk` + `SHA256SUMS.txt`), then proceed to M6 on-device smoke audit.

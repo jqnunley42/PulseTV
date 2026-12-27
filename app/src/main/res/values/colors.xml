@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="widget_preview_surface">#F3F6FA</color>
+  <color name="widget_preview_button">#E0E7F0</color>
+  <color name="widget_preview_primary">#0B57D0</color>
+  <color name="widget_preview_on_primary">#FFFFFF</color>
+  <color name="widget_preview_on_surface">#161B22</color>
+  <color name="widget_preview_on_surface_variant">#4F5B69</color>
+  <color name="widget_preview_power">#B3261E</color>
+  <color name="widget_preview_status_dot">#146C2E</color>
+</resources>
