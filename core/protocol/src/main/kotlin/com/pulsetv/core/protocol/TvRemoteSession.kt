@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -230,7 +231,7 @@ class TvRemoteSession(
     ): Job {
         lateinit var newJob: Job
         newJob =
-            scope.launch(ioDispatcher) {
+            scope.launch(context = ioDispatcher, start = CoroutineStart.LAZY) {
                 try {
                     previousJob?.join()
                     runSupervisorLoop(newJob, autoLoop, handshakeReady)
@@ -240,6 +241,7 @@ class TvRemoteSession(
                 }
             }
         supervisorJob.set(newJob)
+        newJob.start()
         return newJob
     }
 
