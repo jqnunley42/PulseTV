@@ -174,6 +174,23 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
 
+      - name: Remove stale APK assets from rolling latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view latest -R "$REPO" >/dev/null 2>&1; then
+            ASSETS="$(gh release view latest -R "$REPO" --json assets --jq '.assets[].name' | grep -E '^PulseTV-.*\.apk$' || true)"
+            if [[ -n "$ASSETS" ]]; then
+              while IFS= read -r asset; do
+                [[ -n "$asset" ]] || continue
+                echo "Deleting stale asset from latest: $asset"
+                gh release delete-asset latest "$asset" -R "$REPO" --yes || true
+              done <<< "$ASSETS"
+            fi
+          fi
+
       - name: Update rolling latest release
         uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
         with:
