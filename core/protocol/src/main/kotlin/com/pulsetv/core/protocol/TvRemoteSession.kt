@@ -461,7 +461,8 @@ class TvRemoteSession(
         }
         if (message.hasRemoteImeShowRequest()) {
             val counter = message.remoteImeShowRequest.remoteTextFieldStatus.counterField
-            _telemetry.update { it.copy(imeFieldCounter = counter) }
+            _telemetry.update { it.copy(imeFieldCounter = counter, imeShowNonce = it.imeShowNonce + 1L) }
+            appendLog("TV keyboard requested")
         }
         if (message.hasRemoteError()) {
             handleRemoteError(message.remoteError)

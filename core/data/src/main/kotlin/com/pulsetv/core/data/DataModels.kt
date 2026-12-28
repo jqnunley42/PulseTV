@@ -115,7 +115,11 @@ data class UserPreferences(
     val allowVpnCustomRoute: Boolean = false,
     val enableImeSync: Boolean = true,
     val enableAdbControls: Boolean = false,
-    val adbWarningAccepted: Boolean = false
+    val adbWarningAccepted: Boolean = false,
+    val keepScreenOn: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true,
+    val foldRemoteOnRight: Boolean = false,
+    val autoOpenKeyboardOnTvInput: Boolean = false
 ) {
     companion object {
         const val MIN_WIDGET_OPACITY_PERCENT: Int = 30

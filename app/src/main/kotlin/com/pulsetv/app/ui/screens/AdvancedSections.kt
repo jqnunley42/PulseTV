@@ -1,15 +1,19 @@
 package com.pulsetv.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -19,7 +23,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SpaceBar
@@ -47,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -100,7 +108,7 @@ fun AdvancedSectionCard(
     }
 }
 
-/** Quick App Deep-Link Launcher section with built-in presets and custom Add/Edit/Delete CRUD. */
+/** Quick App Deep-Link Launcher section with brand accents, pin-to-top widget ordering, and custom CRUD. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickAppsSection(
@@ -123,21 +131,29 @@ fun QuickAppsSection(
                     onClearShortcutError()
                     showAddDialog = true
                 },
-                modifier = Modifier.heightIn(min = 48.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 40.dp)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Text("Add", modifier = Modifier.padding(start = 4.dp))
             }
         }
     ) {
+        Text(
+            text = "First 4 apps appear on the Home Screen Widget. Tap pin to promote an app.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            shortcuts.forEach { shortcut ->
+            shortcuts.forEachIndexed { index, shortcut ->
                 AppShortcutChip(
                     shortcut = shortcut,
+                    isFeaturedInWidget = index < 4,
                     onLaunch = { onLaunchAppLink(shortcut.uri) },
+                    onPinToTop = { onManageShortcut(ShortcutAction.PinToTop(shortcut.id)) },
                     onEdit = {
                         onClearShortcutError()
                         editingShortcut = shortcut
@@ -206,7 +222,9 @@ private fun QuickAppDialogs(
 @Composable
 private fun AppShortcutChip(
     shortcut: AppShortcut,
+    isFeaturedInWidget: Boolean,
     onLaunch: () -> Unit,
+    onPinToTop: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -216,27 +234,48 @@ private fun AppShortcutChip(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 4.dp, end = if (shortcut.isBuiltIn) 4.dp else 0.dp)
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp)
         ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(appShortcutAccentColor(shortcut.id, MaterialTheme.colorScheme.primary))
+            )
             TextButton(
                 onClick = onLaunch,
-                modifier = Modifier.heightIn(min = 48.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 44.dp)
             ) {
                 Text(text = shortcut.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            IconButton(onClick = onPinToTop, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = "Pin ${shortcut.label} to top",
+                    tint =
+                        if (isFeaturedInWidget) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        },
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             if (!shortcut.isBuiltIn) {
-                IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Rounded.Edit,
                         contentDescription = "Edit ${shortcut.label}",
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Rounded.Delete,
                         contentDescription = "Delete ${shortcut.label}",
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -585,9 +624,12 @@ fun DiagnosticsSection(
     uiState: RemoteUiState,
     onSubnetRecoveryScan: () -> Unit,
     onOpenPairing: () -> Unit,
-    onClearCache: () -> Unit
+    onClearCache: () -> Unit,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true
 ) {
     var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(collapsible, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     val pinnedHex =
         uiState.profile
             ?.pinnedCertSha256Hex
@@ -597,18 +639,49 @@ fun DiagnosticsSection(
         uiState.clientCertFingerprintHex
             ?.chunked(16)
             ?.joinToString(" ") ?: "Not generated"
-    AdvancedSectionCard(title = "Connection Diagnostics") {
-        DiagnosticLine("Active TV Host", uiState.profile?.preferredHost ?: "Unpaired")
-        DiagnosticLine("Transport", describeTransport(uiState.networkRoute))
-        DiagnosticLine("Handshake RTT", uiState.telemetry.estimatedRttMs?.let { "$it ms" } ?: "—")
-        DiagnosticLine("Client Cert SHA-256", clientHex, monospace = true)
-        DiagnosticLine("Pinned TV Cert SHA-256", pinnedHex, monospace = true)
-        DiagnosticsActionsRow(
-            onSubnetRecoveryScan = onSubnetRecoveryScan,
-            onOpenPairing = onOpenPairing,
-            onRequestClear = { confirmClear = true }
-        )
-        SanitizedLogsBlock(uiState = uiState)
+    val summaryHost = uiState.profile?.preferredHost ?: "Unpaired"
+    val summaryRtt =
+        uiState.telemetry.estimatedRttMs
+            ?.let { " · ${it}ms" }
+            .orEmpty()
+
+    AdvancedSectionCard(
+        title = "Connection Diagnostics",
+        trailing =
+            if (collapsible) {
+                {
+                    IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) "Collapse diagnostics" else "Expand diagnostics"
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+    ) {
+        if (collapsible && !expanded) {
+            Text(
+                text = "$summaryHost · ${describeTransport(uiState.networkRoute)}$summaryRtt · TOFU Pinned",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            DiagnosticLine("Active TV Host", summaryHost)
+            DiagnosticLine("Transport", describeTransport(uiState.networkRoute))
+            DiagnosticLine("Handshake RTT", uiState.telemetry.estimatedRttMs?.let { "$it ms" } ?: "—")
+            DiagnosticLine("Client Cert SHA-256", clientHex, monospace = true)
+            DiagnosticLine("Pinned TV Cert SHA-256", pinnedHex, monospace = true)
+            DiagnosticsActionsRow(
+                onSubnetRecoveryScan = onSubnetRecoveryScan,
+                onOpenPairing = onOpenPairing,
+                onRequestClear = { confirmClear = true }
+            )
+            SanitizedLogsBlock(uiState = uiState)
+        }
     }
     if (confirmClear) {
         ConfirmClearCacheDialog(
@@ -627,18 +700,31 @@ private fun DiagnosticsActionsRow(
     onOpenPairing: () -> Unit,
     onRequestClear: () -> Unit
 ) {
+    val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        FilledTonalButton(onClick = onSubnetRecoveryScan, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text("/24 Scan", maxLines = 1)
+        FilledTonalButton(
+            onClick = onSubnetRecoveryScan,
+            contentPadding = compactPadding,
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+        ) {
+            Text("/24 Scan", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
-        OutlinedButton(onClick = onOpenPairing, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text("Re-Pair", maxLines = 1)
+        OutlinedButton(
+            onClick = onOpenPairing,
+            contentPadding = compactPadding,
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+        ) {
+            Text("Re-Pair", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
-        OutlinedButton(onClick = onRequestClear, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text("Clear Cache", maxLines = 1)
+        OutlinedButton(
+            onClick = onRequestClear,
+            contentPadding = compactPadding,
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+        ) {
+            Text("Clear", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
 }

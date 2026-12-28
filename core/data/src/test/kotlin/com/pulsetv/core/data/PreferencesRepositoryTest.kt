@@ -112,4 +112,34 @@ class PreferencesRepositoryTest {
             store.put(StorageKeys.CUSTOM_APP_SHORTCUTS, "{corrupt json")
             assertTrue(repo.customShortcuts.first().isEmpty())
         }
+
+    @Test
+    fun polishPreferencesAndPinShortcutToTopPersistCleanly() =
+        runTest {
+            val store = InMemoryKeyValueStore()
+            val repo = PreferencesRepository(store)
+
+            val defaults = repo.preferences.first()
+            assertFalse(defaults.keepScreenOn)
+            assertTrue(defaults.hapticFeedbackEnabled)
+            assertFalse(defaults.foldRemoteOnRight)
+            assertFalse(defaults.autoOpenKeyboardOnTvInput)
+
+            repo.setKeepScreenOn(true)
+            repo.setHapticFeedbackEnabled(false)
+            repo.setFoldRemoteOnRight(true)
+            repo.setAutoOpenKeyboardOnTvInput(true)
+
+            val updated = repo.preferences.first()
+            assertTrue(updated.keepScreenOn)
+            assertFalse(updated.hapticFeedbackEnabled)
+            assertTrue(updated.foldRemoteOnRight)
+            assertTrue(updated.autoOpenKeyboardOnTvInput)
+
+            repo.pinShortcutToTop("plex")
+            repo.pinShortcutToTop("jellyfin")
+            val ordered = repo.appShortcuts.first()
+            assertEquals("jellyfin", ordered[0].id)
+            assertEquals("plex", ordered[1].id)
+        }
 }

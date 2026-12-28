@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModelStore
 import com.pulsetv.app.coordinator.AdbAction
 import com.pulsetv.app.coordinator.ClientIdentityProvider
 import com.pulsetv.app.coordinator.CoordinatorState
+import com.pulsetv.app.coordinator.ExtraControlAction
 import com.pulsetv.app.coordinator.PairingAction
 import com.pulsetv.app.coordinator.PreferenceAction
 import com.pulsetv.app.coordinator.RemoteCoordinatorPort
@@ -141,6 +142,17 @@ class AuditRegressionTest {
         assertTrue(connectedMuted.isConnected)
         assertTrue(connectedMuted.isMuted)
         assertEquals("Muted", connectedMuted.volumeLabel)
+
+        val connectedEarc =
+            WidgetSnapshotMapper.map(
+                CoordinatorState(
+                    profile = profile,
+                    sessionState = RemoteSessionState.Ready,
+                    telemetry = TvTelemetryState(volume = TvVolumeState(level = 0, max = 0, isMuted = false))
+                )
+            )
+        assertTrue(connectedEarc.isConnected)
+        assertEquals(null, connectedEarc.volumeLabel)
     }
 
     @Test
@@ -208,4 +220,6 @@ private class RecordingCoordinatorPort : RemoteCoordinatorPort {
     ) = Unit
 
     override suspend fun resetVaultOrPairing(resetCorruptedVault: Boolean) = Unit
+
+    override suspend fun performExtraAction(action: ExtraControlAction) = Unit
 }

@@ -281,6 +281,40 @@ class TvRemoteSessionTest {
             scope.cancel()
         }
 
+    @Test
+    fun incrementsImeShowNonceOnRemoteImeShowRequest() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            FakeAndroidTvServer(serverIdentity = serverIdentity).use { server ->
+                val port = server.startRemoteServer()
+                TvRemoteSession(config = testConfig(port = port, autoReconnect = false), scope = scope).use { session ->
+                    assertTrue(session.connectOnce())
+                    assertEquals(0L, session.telemetry.value.imeShowNonce)
+
+                    val fieldStatus =
+                        RemoteProto.RemoteTextFieldStatus
+                            .newBuilder()
+                            .setCounterField(9)
+                            .build()
+                    val showReq =
+                        RemoteProto.RemoteImeShowRequest
+                            .newBuilder()
+                            .setRemoteTextFieldStatus(fieldStatus)
+                            .build()
+                    val msg =
+                        RemoteProto.RemoteMessage
+                            .newBuilder()
+                            .setRemoteImeShowRequest(showReq)
+                            .build()
+                    server.sendRemoteMessage(msg)
+
+                    awaitCondition { session.telemetry.value.imeShowNonce == 1L }
+                    assertEquals(9, session.telemetry.value.imeFieldCounter)
+                }
+            }
+            scope.cancel()
+        }
+
     private fun createMainThreadGuardedSocketFactory(
         blockedThread: Thread,
         violationCount: AtomicInteger

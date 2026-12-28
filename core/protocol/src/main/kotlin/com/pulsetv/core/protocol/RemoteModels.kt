@@ -36,6 +36,7 @@ data class TvTelemetryState(
     val deviceInfo: TvDeviceInfo? = null,
     val imeCounter: Int = 0,
     val imeFieldCounter: Int = 0,
+    val imeShowNonce: Long = 0L,
     val lastInboundMs: Long = 0L,
     val estimatedRttMs: Long? = null,
     val logs: List<ProtocolLogEntry> = emptyList()
@@ -150,8 +151,11 @@ object TvKeyCodes {
     const val PROG_GREEN: Int = 184
     const val PROG_YELLOW: Int = 185
     const val PROG_BLUE: Int = 186
+    const val APP_SWITCH: Int = 187
+    const val MEDIA_AUDIO_TRACK: Int = 222
     const val SLEEP: Int = 223
     const val WAKEUP: Int = 224
+    const val LAST_CHANNEL: Int = 229
     const val VOICE_ASSIST: Int = 231
     const val TV_INPUT_HDMI_1: Int = 243
     const val TV_INPUT_HDMI_2: Int = 244
@@ -159,6 +163,9 @@ object TvKeyCodes {
     const val TV_INPUT_HDMI_4: Int = 246
     const val TV_AUDIO_DESCRIPTION: Int = 252
     const val TV_ZOOM_MODE: Int = 255
+    const val MEDIA_SKIP_FORWARD: Int = 272
+    const val MEDIA_SKIP_BACKWARD: Int = 273
+    const val ALL_APPS: Int = 284
 }
 
 /** Default TCP port for Android TV Remote Protocol v2 control sessions. */

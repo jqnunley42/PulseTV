@@ -97,6 +97,8 @@ class InMemoryKeyValueStore : KeyValueStore {
 /** Central registry of DataStore preference and encrypted payload keys. */
 object StorageKeys {
     const val ENCRYPTED_TV_PROFILE: String = "enc_tv_profile_v1"
+    const val ENCRYPTED_TV_PROFILES: String = "enc_tv_profiles_v2"
+    const val ACTIVE_TV_PROFILE_ID: String = "pref_active_tv_profile_id"
     const val ENCRYPTED_CLIENT_IDENTITY: String = "enc_client_identity_v1"
     const val ENCRYPTED_ADB_IDENTITY: String = "enc_adb_identity_v1"
 
@@ -108,11 +110,18 @@ object StorageKeys {
     const val ENABLE_IME_SYNC: String = "pref_enable_ime_sync"
     const val ENABLE_ADB_CONTROLS: String = "pref_enable_adb_controls"
     const val ADB_WARNING_ACCEPTED: String = "pref_adb_warning_accepted"
+    const val KEEP_SCREEN_ON: String = "pref_keep_screen_on"
+    const val HAPTIC_FEEDBACK_ENABLED: String = "pref_haptic_feedback_enabled"
+    const val FOLD_REMOTE_ON_RIGHT: String = "pref_fold_remote_on_right"
+    const val AUTO_OPEN_KEYBOARD_ON_TV_INPUT: String = "pref_auto_open_keyboard_tv_input"
     const val CUSTOM_APP_SHORTCUTS: String = "pref_custom_app_shortcuts"
+    const val PINNED_SHORTCUT_IDS: String = "pref_pinned_shortcut_ids"
 
     val ENCRYPTED_KEYS: Set<String> =
         setOf(
             ENCRYPTED_TV_PROFILE,
+            ENCRYPTED_TV_PROFILES,
+            ACTIVE_TV_PROFILE_ID,
             ENCRYPTED_CLIENT_IDENTITY,
             ENCRYPTED_ADB_IDENTITY
         )

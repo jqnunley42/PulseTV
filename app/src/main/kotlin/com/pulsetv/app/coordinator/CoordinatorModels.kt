@@ -123,7 +123,7 @@ sealed interface AdbAction {
     data object RebootTv : AdbAction
 }
 
-/** CRUD operations on custom quick-launch app shortcuts. */
+/** CRUD and pinning operations on quick-launch app shortcuts. */
 sealed interface ShortcutAction {
     data class Add(
         val label: String,
@@ -139,6 +139,40 @@ sealed interface ShortcutAction {
     data class Delete(
         val id: String
     ) : ShortcutAction
+
+    data class PinToTop(
+        val id: String
+    ) : ShortcutAction
+}
+
+/** One-tap smart TV routines executed by the coordinator. */
+enum class QuickRoutine {
+    PAUSE_AND_MUTE,
+    UNMUTE_AND_PLAY,
+    SKIP_INTRO_30S
+}
+
+/** Multi-TV management, sleep timer, and smart routine actions. */
+sealed interface ExtraControlAction {
+    data class SelectTvProfile(
+        val profileId: String
+    ) : ExtraControlAction
+
+    data class RemoveTvProfile(
+        val profileId: String
+    ) : ExtraControlAction
+
+    data class RenameActiveTv(
+        val displayName: String
+    ) : ExtraControlAction
+
+    data class SetSleepTimer(
+        val minutes: Int?
+    ) : ExtraControlAction
+
+    data class RunRoutine(
+        val routine: QuickRoutine
+    ) : ExtraControlAction
 }
 
 /** Typed updates for non-sensitive user preferences. */
@@ -174,11 +208,28 @@ sealed interface PreferenceAction {
     data class AcceptAdbWarningAndEnable(
         val accepted: Boolean
     ) : PreferenceAction
+
+    data class SetKeepScreenOn(
+        val enabled: Boolean
+    ) : PreferenceAction
+
+    data class SetHapticFeedback(
+        val enabled: Boolean
+    ) : PreferenceAction
+
+    data class SetFoldRemoteOnRight(
+        val enabled: Boolean
+    ) : PreferenceAction
+
+    data class SetAutoOpenKeyboard(
+        val enabled: Boolean
+    ) : PreferenceAction
 }
 
 /** Combined reactive snapshot published by [TvRemoteCoordinator]. */
 data class CoordinatorState(
     val profile: PairedTvProfile? = null,
+    val profiles: List<PairedTvProfile> = emptyList(),
     val sessionState: RemoteSessionState = RemoteSessionState.Disconnected,
     val telemetry: TvTelemetryState = TvTelemetryState(),
     val networkRoute: NetworkRouteState = NetworkRouteState.Offline,
@@ -189,7 +240,8 @@ data class CoordinatorState(
     val pairingState: PairingUiState = PairingUiState.Idle,
     val adbState: AdbUiState = AdbUiState(),
     val clientCertFingerprintHex: String? = null,
-    val isSmartWaking: Boolean = false
+    val isSmartWaking: Boolean = false,
+    val sleepTimerRemainingSec: Int? = null
 )
 
 /** Actions dispatched to the interactive Pairing v2 state machine. */
@@ -246,4 +298,6 @@ interface RemoteCoordinatorPort {
     )
 
     suspend fun resetVaultOrPairing(resetCorruptedVault: Boolean)
+
+    suspend fun performExtraAction(action: ExtraControlAction)
 }

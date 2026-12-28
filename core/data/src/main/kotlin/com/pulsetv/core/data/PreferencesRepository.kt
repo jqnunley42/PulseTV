@@ -7,51 +7,84 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
-/** Repository managing non-sensitive UI settings and custom TV app shortcuts. */
+/** Repository managing non-sensitive UI settings, shortcut pinning, and custom TV app shortcuts. */
 class PreferencesRepository(
     private val store: KeyValueStore
 ) {
     private val shortcutMutex = Mutex()
     private val shortcutsSerializer = ListSerializer(AppShortcut.serializer())
+    private val stringListSerializer = ListSerializer(String.serializer())
     private val json =
         Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
 
-    /** Observable user preferences with safe defaults and clamped bounds. */
-    val preferences: Flow<UserPreferences> =
+    private val corePrefsFlow: Flow<CorePreferenceValues> =
         combine(
             store.flow(StorageKeys.THEME_MODE),
             store.flow(StorageKeys.HARDWARE_VOLUME_INTERCEPT),
             store.flow(StorageKeys.DEFAULT_TOUCHPAD_MODE),
-            store.flow(StorageKeys.WIDGET_OPACITY_PERCENT),
-            combine(
-                store.flow(StorageKeys.ALLOW_VPN_CUSTOM_ROUTE),
-                store.flow(StorageKeys.ENABLE_IME_SYNC),
-                store.flow(StorageKeys.ENABLE_ADB_CONTROLS),
-                store.flow(StorageKeys.ADB_WARNING_ACCEPTED)
-            ) { allowVpn, enableIme, enableAdb, adbWarningAccepted ->
-                AdvancedPreferenceFlags(
-                    allowVpnCustomRoute = allowVpn?.toBooleanStrictOrNull() ?: false,
-                    enableImeSync = enableIme?.toBooleanStrictOrNull() ?: true,
-                    enableAdbControls = enableAdb?.toBooleanStrictOrNull() ?: false,
-                    adbWarningAccepted = adbWarningAccepted?.toBooleanStrictOrNull() ?: false
-                )
-            }
-        ) { themeRaw, hwVolRaw, touchpadRaw, opacityRaw, advanced ->
-            UserPreferences(
+            store.flow(StorageKeys.WIDGET_OPACITY_PERCENT)
+        ) { themeRaw, hwVolRaw, touchpadRaw, opacityRaw ->
+            CorePreferenceValues(
                 themeMode = parseThemeMode(themeRaw),
                 hardwareVolumeIntercept = hwVolRaw?.toBooleanStrictOrNull() ?: true,
                 defaultTouchpadMode = touchpadRaw?.toBooleanStrictOrNull() ?: false,
-                widgetOpacityPercent = parseOpacity(opacityRaw),
+                widgetOpacityPercent = parseOpacity(opacityRaw)
+            )
+        }
+
+    private val advancedPrefsFlow: Flow<AdvancedPreferenceFlags> =
+        combine(
+            store.flow(StorageKeys.ALLOW_VPN_CUSTOM_ROUTE),
+            store.flow(StorageKeys.ENABLE_IME_SYNC),
+            store.flow(StorageKeys.ENABLE_ADB_CONTROLS),
+            store.flow(StorageKeys.ADB_WARNING_ACCEPTED)
+        ) { allowVpn, enableIme, enableAdb, adbWarningAccepted ->
+            AdvancedPreferenceFlags(
+                allowVpnCustomRoute = allowVpn?.toBooleanStrictOrNull() ?: false,
+                enableImeSync = enableIme?.toBooleanStrictOrNull() ?: true,
+                enableAdbControls = enableAdb?.toBooleanStrictOrNull() ?: false,
+                adbWarningAccepted = adbWarningAccepted?.toBooleanStrictOrNull() ?: false
+            )
+        }
+
+    private val polishPrefsFlow: Flow<PolishPreferenceFlags> =
+        combine(
+            store.flow(StorageKeys.KEEP_SCREEN_ON),
+            store.flow(StorageKeys.HAPTIC_FEEDBACK_ENABLED),
+            store.flow(StorageKeys.FOLD_REMOTE_ON_RIGHT),
+            store.flow(StorageKeys.AUTO_OPEN_KEYBOARD_ON_TV_INPUT)
+        ) { keepScreenOn, haptics, foldRight, autoKeyboard ->
+            PolishPreferenceFlags(
+                keepScreenOn = keepScreenOn?.toBooleanStrictOrNull() ?: false,
+                hapticFeedbackEnabled = haptics?.toBooleanStrictOrNull() ?: true,
+                foldRemoteOnRight = foldRight?.toBooleanStrictOrNull() ?: false,
+                autoOpenKeyboardOnTvInput = autoKeyboard?.toBooleanStrictOrNull() ?: false
+            )
+        }
+
+    /** Observable user preferences with safe defaults and clamped bounds. */
+    val preferences: Flow<UserPreferences> =
+        combine(corePrefsFlow, advancedPrefsFlow, polishPrefsFlow) { core, advanced, polish ->
+            UserPreferences(
+                themeMode = core.themeMode,
+                hardwareVolumeIntercept = core.hardwareVolumeIntercept,
+                defaultTouchpadMode = core.defaultTouchpadMode,
+                widgetOpacityPercent = core.widgetOpacityPercent,
                 allowVpnCustomRoute = advanced.allowVpnCustomRoute,
                 enableImeSync = advanced.enableImeSync,
                 enableAdbControls = advanced.enableAdbControls,
-                adbWarningAccepted = advanced.adbWarningAccepted
+                adbWarningAccepted = advanced.adbWarningAccepted,
+                keepScreenOn = polish.keepScreenOn,
+                hapticFeedbackEnabled = polish.hapticFeedbackEnabled,
+                foldRemoteOnRight = polish.foldRemoteOnRight,
+                autoOpenKeyboardOnTvInput = polish.autoOpenKeyboardOnTvInput
             )
         }
 
@@ -59,9 +92,15 @@ class PreferencesRepository(
     val customShortcuts: Flow<List<AppShortcut>> =
         store.flow(StorageKeys.CUSTOM_APP_SHORTCUTS).map(::decodeShortcuts)
 
-    /** Observable combined catalog of built-in and custom app shortcuts. */
+    /** Observable ordered list of pinned shortcut IDs promoted to the front of Quick Apps & Widget. */
+    val pinnedShortcutIds: Flow<List<String>> =
+        store.flow(StorageKeys.PINNED_SHORTCUT_IDS).map(::decodePinnedIds)
+
+    /** Observable combined catalog of built-in and custom app shortcuts, ordered with pinned apps first. */
     val appShortcuts: Flow<List<AppShortcut>> =
-        customShortcuts.map { custom -> DefaultAppShortcuts.all + custom }
+        combine(customShortcuts, pinnedShortcutIds) { custom, pinned ->
+            orderShortcutsWithPins(DefaultAppShortcuts.all + custom, pinned)
+        }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         store.put(StorageKeys.THEME_MODE, mode.name)
@@ -98,6 +137,33 @@ class PreferencesRepository(
 
     suspend fun setAdbWarningAccepted(accepted: Boolean) {
         store.put(StorageKeys.ADB_WARNING_ACCEPTED, accepted.toString())
+    }
+
+    suspend fun setKeepScreenOn(enabled: Boolean) {
+        store.put(StorageKeys.KEEP_SCREEN_ON, enabled.toString())
+    }
+
+    suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
+        store.put(StorageKeys.HAPTIC_FEEDBACK_ENABLED, enabled.toString())
+    }
+
+    suspend fun setFoldRemoteOnRight(enabled: Boolean) {
+        store.put(StorageKeys.FOLD_REMOTE_ON_RIGHT, enabled.toString())
+    }
+
+    suspend fun setAutoOpenKeyboardOnTvInput(enabled: Boolean) {
+        store.put(StorageKeys.AUTO_OPEN_KEYBOARD_ON_TV_INPUT, enabled.toString())
+    }
+
+    /** Promotes [shortcutId] to the very front of Quick Apps and the Home Screen Widget. */
+    suspend fun pinShortcutToTop(shortcutId: String) {
+        val cleanId = shortcutId.trim()
+        if (cleanId.isEmpty()) return
+        shortcutMutex.withLock {
+            val current = decodePinnedIds(store.get(StorageKeys.PINNED_SHORTCUT_IDS))
+            val updated = (listOf(cleanId) + current.filterNot { it == cleanId }).take(MAX_PINNED_SHORTCUTS)
+            store.put(StorageKeys.PINNED_SHORTCUT_IDS, json.encodeToString(stringListSerializer, updated))
+        }
     }
 
     /** Validates and appends a new custom TV app shortcut. */
@@ -155,6 +221,13 @@ class PreferencesRepository(
             val filtered = current.filterNot { it.id == id }
             if (filtered.size == current.size) return@withLock false
             saveShortcutsLocked(filtered)
+            val pinned = decodePinnedIds(store.get(StorageKeys.PINNED_SHORTCUT_IDS))
+            if (pinned.contains(id)) {
+                store.put(
+                    StorageKeys.PINNED_SHORTCUT_IDS,
+                    json.encodeToString(stringListSerializer, pinned.filterNot { it == id })
+                )
+            }
             true
         }
 
@@ -174,6 +247,26 @@ class PreferencesRepository(
         }
     }
 
+    private fun decodePinnedIds(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            json.decodeFromString(stringListSerializer, raw).distinct()
+        } catch (ignored: SerializationException) {
+            emptyList()
+        }
+    }
+
+    private fun orderShortcutsWithPins(
+        all: List<AppShortcut>,
+        pinnedIds: List<String>
+    ): List<AppShortcut> {
+        if (pinnedIds.isEmpty()) return all
+        val byId = all.associateBy { it.id }
+        val pinned = pinnedIds.mapNotNull { byId[it] }
+        val pinnedSet = pinned.mapTo(HashSet()) { it.id }
+        return pinned + all.filterNot { pinnedSet.contains(it.id) }
+    }
+
     private fun parseThemeMode(raw: String?): ThemeMode =
         raw?.let { candidate ->
             ThemeMode.entries.firstOrNull { it.name == candidate }
@@ -187,10 +280,28 @@ class PreferencesRepository(
         )
     }
 
+    private data class CorePreferenceValues(
+        val themeMode: ThemeMode,
+        val hardwareVolumeIntercept: Boolean,
+        val defaultTouchpadMode: Boolean,
+        val widgetOpacityPercent: Int
+    )
+
     private data class AdvancedPreferenceFlags(
         val allowVpnCustomRoute: Boolean,
         val enableImeSync: Boolean,
         val enableAdbControls: Boolean,
         val adbWarningAccepted: Boolean
     )
+
+    private data class PolishPreferenceFlags(
+        val keepScreenOn: Boolean,
+        val hapticFeedbackEnabled: Boolean,
+        val foldRemoteOnRight: Boolean,
+        val autoOpenKeyboardOnTvInput: Boolean
+    )
+
+    companion object {
+        private const val MAX_PINNED_SHORTCUTS: Int = 8
+    }
 }

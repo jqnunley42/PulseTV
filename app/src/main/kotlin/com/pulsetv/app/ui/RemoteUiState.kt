@@ -28,6 +28,7 @@ data class KeyButtonSpec(
 /** Immutable UI state rendered by [com.pulsetv.app.ui.screens.PulseTvApp]. */
 data class RemoteUiState(
     val profile: PairedTvProfile? = null,
+    val profiles: List<PairedTvProfile> = emptyList(),
     val sessionState: RemoteSessionState = RemoteSessionState.Disconnected,
     val telemetry: TvTelemetryState = TvTelemetryState(),
     val networkRoute: NetworkRouteState = NetworkRouteState.Offline,
@@ -39,6 +40,7 @@ data class RemoteUiState(
     val adbState: AdbUiState = AdbUiState(),
     val clientCertFingerprintHex: String? = null,
     val isSmartWaking: Boolean = false,
+    val sleepTimerRemainingSec: Int? = null,
     val activeTab: RemoteTab = RemoteTab.BASIC,
     val foldSecondaryTab: FoldSecondaryTab = FoldSecondaryTab.QUICK_APPS,
     val touchpadMode: Boolean = false,
@@ -89,26 +91,81 @@ data class RemoteUiState(
                 else -> "Standby"
             }
 
-    /** Human-readable live TV volume badge (`Vol 18` or `Muted`), or `null` before TV reports volume. */
+    /** Human-readable active TV app label derived from IME/ADB foreground package telemetry. */
+    val activeAppLabel: String?
+        get() {
+            val pkg = telemetry.foregroundPackage ?: adbState.foregroundPackage ?: return null
+            return TvAppNameFormatter.format(pkg)
+        }
+
+    /** Human-readable live TV volume badge (`Vol 18` or `Muted`), hiding bogus `0/0` eARC readings. */
     val volumeBadge: String?
         get() {
             val vol = telemetry.volume ?: return null
-            return if (vol.isMuted) "Muted" else "Vol ${vol.level}"
+            return when {
+                vol.isMuted -> "Muted"
+                vol.max <= 0 && vol.level == 0 -> null
+                else -> "Vol ${vol.level}"
+            }
+        }
+
+    /** Formatted sleep timer badge (e.g. `28m` or `45s`), or `null` when inactive. */
+    val sleepTimerBadge: String?
+        get() {
+            val sec = sleepTimerRemainingSec ?: return null
+            if (sec <= 0) return null
+            val mins = (sec + 59) / 60
+            return if (sec >= 60) "${mins}m" else "${sec}s"
         }
 }
 
-/** Static catalog of all Advanced Mode controls grouped into the 10 required sections. */
+/** Formats common Android TV package names into friendly app titles for header & status cards. */
+object TvAppNameFormatter {
+    private val knownPackages: Map<String, String> =
+        mapOf(
+            "com.google.android.youtube.tv" to "YouTube",
+            "com.google.android.youtube.tvkids" to "YouTube Kids",
+            "com.netflix.ninja" to "Netflix",
+            "com.amazon.amazonvideo.livingroom" to "Prime Video",
+            "com.disney.disneyplus" to "Disney+",
+            "com.plexapp.android" to "Plex",
+            "org.jellyfin.androidtv" to "Jellyfin",
+            "org.xbmc.kodi" to "Kodi",
+            "com.stremio.one" to "Stremio",
+            "com.hbo.hbonow" to "Max",
+            "com.wbd.stream" to "Max",
+            "com.apple.atve.androidtv.appletv" to "Apple TV",
+            "com.hulu.livingroomplus" to "Hulu",
+            "com.spotify.tv.android" to "Spotify",
+            "com.google.android.apps.tv.launcherx" to "Google TV",
+            "com.google.android.tvlauncher" to "Google TV",
+            "com.android.tv.settings" to "Settings"
+        )
+
+    fun format(packageName: String): String {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return ""
+        knownPackages[clean]?.let { return it }
+        val last = clean.substringAfterLast('.').replace('_', ' ').trim()
+        return last.replaceFirstChar { ch -> ch.uppercaseChar() }
+    }
+}
+
+/** Static catalog of all Advanced Mode controls grouped into categorized sections. */
 object AdvancedControlCatalog {
     val systemControls: List<KeyButtonSpec> =
         listOf(
             KeyButtonSpec("Settings", TvKeyCodes.SETTINGS, "TCL / System", "settings preferences"),
-            KeyButtonSpec("TCL Gear", TvKeyCodes.NOTIFICATION_TCL_GEAR, "TCL / System", "tcl gear quick menu"),
+            KeyButtonSpec("TCL Gear", TvKeyCodes.NOTIFICATION_TCL_GEAR, "TCL / System", "tcl gear quick menu picture"),
             KeyButtonSpec("Menu", TvKeyCodes.MENU, "TCL / System", "menu options"),
             KeyButtonSpec("Info", TvKeyCodes.INFO, "TCL / System", "info details banner"),
             KeyButtonSpec("Guide", TvKeyCodes.GUIDE, "TCL / System", "guide epg tv"),
             KeyButtonSpec("Captions", TvKeyCodes.CAPTIONS, "TCL / System", "captions subtitles cc"),
-            KeyButtonSpec("Audio Track", TvKeyCodes.TV_AUDIO_DESCRIPTION, "TCL / System", "audio track language"),
+            KeyButtonSpec("Audio Track", TvKeyCodes.MEDIA_AUDIO_TRACK, "TCL / System", "audio track language sound"),
+            KeyButtonSpec("Audio Desc", TvKeyCodes.TV_AUDIO_DESCRIPTION, "TCL / System", "audio description"),
             KeyButtonSpec("Zoom / Aspect", TvKeyCodes.TV_ZOOM_MODE, "TCL / System", "zoom aspect picture ratio"),
+            KeyButtonSpec("App Switcher", TvKeyCodes.APP_SWITCH, "TCL / System", "recents app switcher"),
+            KeyButtonSpec("All Apps", TvKeyCodes.ALL_APPS, "TCL / System", "all apps drawer"),
             KeyButtonSpec("Search", TvKeyCodes.SEARCH, "TCL / System", "search find"),
             KeyButtonSpec("Assistant", TvKeyCodes.VOICE_ASSIST, "TCL / System", "google assistant voice")
         )
@@ -125,6 +182,8 @@ object AdvancedControlCatalog {
 
     val mediaTransport: List<KeyButtonSpec> =
         listOf(
+            KeyButtonSpec("Skip -10s", TvKeyCodes.MEDIA_SKIP_BACKWARD, "Media", "skip back 10s replay"),
+            KeyButtonSpec("Skip +10s", TvKeyCodes.MEDIA_SKIP_FORWARD, "Media", "skip forward 10s"),
             KeyButtonSpec("Rewind", TvKeyCodes.MEDIA_REWIND, "Media", "rewind back"),
             KeyButtonSpec("Fast Forward", TvKeyCodes.MEDIA_FAST_FORWARD, "Media", "fast forward ff"),
             KeyButtonSpec("Previous", TvKeyCodes.MEDIA_PREVIOUS, "Media", "previous track skip"),
@@ -152,7 +211,8 @@ object AdvancedControlCatalog {
     val channelKeys: List<KeyButtonSpec> =
         listOf(
             KeyButtonSpec("Ch +", TvKeyCodes.CHANNEL_UP, "Channels", "channel up ch+"),
-            KeyButtonSpec("Ch -", TvKeyCodes.CHANNEL_DOWN, "Channels", "channel down ch-")
+            KeyButtonSpec("Ch -", TvKeyCodes.CHANNEL_DOWN, "Channels", "channel down ch-"),
+            KeyButtonSpec("Last Ch", TvKeyCodes.LAST_CHANNEL, "Channels", "last previous channel")
         )
 
     val colorKeys: List<KeyButtonSpec> =

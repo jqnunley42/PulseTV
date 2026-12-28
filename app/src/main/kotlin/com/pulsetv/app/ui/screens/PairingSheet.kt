@@ -1,5 +1,6 @@
 package com.pulsetv.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
@@ -23,6 +25,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -40,35 +43,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pulsetv.app.coordinator.DiscoveryUiState
 import com.pulsetv.app.coordinator.PairingAction
 import com.pulsetv.app.coordinator.PairingUiState
 import com.pulsetv.app.ui.theme.PulseTvColors
+import com.pulsetv.core.data.PairedTvProfile
 import com.pulsetv.core.network.DiscoveredTv
 
 /**
- * Interactive TV discovery and Pairing v2 modal sheet.
+ * Interactive My TVs switcher, discovery, and Pairing v2 modal sheet.
  *
- * Supports 1-tap mDNS scanning, manual IP/hostname + optional MAC entry, and 6-char hex PIN
- * verification with instant local checksum retry without restarting pairing.
+ * Supports 1-tap switching between multiple paired TVs, Wi-Fi / `/24` discovery, manual IP/MAC entry,
+ * and 6-char hex PIN verification with instant local checksum retry without restarting pairing.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairingSheet(
+    savedProfiles: List<PairedTvProfile>,
+    activeProfileId: String?,
     discoveryState: DiscoveryUiState,
     pairingState: PairingUiState,
     initialHost: String,
     initialDisplayName: String,
     initialMac: String,
     onDismiss: () -> Unit,
+    onSelectSavedTv: (String) -> Unit,
+    onRemoveSavedTv: (String) -> Unit,
     onStartDiscovery: (explicitSubnetScan: Boolean) -> Unit,
     onPairingAction: (PairingAction) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var host by rememberSaveable { mutableStateOf(initialHost) }
-    var displayName by rememberSaveable { mutableStateOf(initialDisplayName) }
-    var macAddress by rememberSaveable { mutableStateOf(initialMac) }
+    var host by rememberSaveable(initialHost) { mutableStateOf(initialHost) }
+    var displayName by rememberSaveable(initialDisplayName) { mutableStateOf(initialDisplayName) }
+    var macAddress by rememberSaveable(initialMac) { mutableStateOf(initialMac) }
     var pinInput by rememberSaveable { mutableStateOf("") }
 
     ModalBottomSheet(
@@ -94,8 +103,13 @@ fun PairingSheet(
                     .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(text = "Pair Android TV", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = if (savedProfiles.isNotEmpty()) "My TVs & Pairing" else "Pair Android TV",
+                style = MaterialTheme.typography.titleLarge
+            )
             PairingSheetBody(
+                savedProfiles = savedProfiles,
+                activeProfileId = activeProfileId,
                 discoveryState = discoveryState,
                 pairingState = pairingState,
                 host = host,
@@ -107,6 +121,8 @@ fun PairingSheet(
                 onMacChange = { macAddress = it },
                 onPinChange = { pinInput = it },
                 onClearPin = { pinInput = "" },
+                onSelectSavedTv = onSelectSavedTv,
+                onRemoveSavedTv = onRemoveSavedTv,
                 onStartDiscovery = onStartDiscovery,
                 onPairingAction = onPairingAction,
                 onDismiss = onDismiss
@@ -117,6 +133,8 @@ fun PairingSheet(
 
 @Composable
 private fun PairingSheetBody(
+    savedProfiles: List<PairedTvProfile>,
+    activeProfileId: String?,
     discoveryState: DiscoveryUiState,
     pairingState: PairingUiState,
     host: String,
@@ -128,6 +146,8 @@ private fun PairingSheetBody(
     onMacChange: (String) -> Unit,
     onPinChange: (String) -> Unit,
     onClearPin: () -> Unit,
+    onSelectSavedTv: (String) -> Unit,
+    onRemoveSavedTv: (String) -> Unit,
     onStartDiscovery: (Boolean) -> Unit,
     onPairingAction: (PairingAction) -> Unit,
     onDismiss: () -> Unit
@@ -160,6 +180,8 @@ private fun PairingSheetBody(
 
         else ->
             DiscoveryAndSetupContent(
+                savedProfiles = savedProfiles,
+                activeProfileId = activeProfileId,
                 discoveryState = discoveryState,
                 pairingState = pairingState,
                 host = host,
@@ -168,6 +190,8 @@ private fun PairingSheetBody(
                 onHostChange = onHostChange,
                 onDisplayNameChange = onDisplayNameChange,
                 onMacChange = onMacChange,
+                onSelectSavedTv = onSelectSavedTv,
+                onRemoveSavedTv = onRemoveSavedTv,
                 onStartDiscovery = onStartDiscovery,
                 onStartPairing = {
                     onClearPin()
@@ -180,7 +204,82 @@ private fun PairingSheetBody(
 }
 
 @Composable
+private fun SavedTvsSection(
+    profiles: List<PairedTvProfile>,
+    activeProfileId: String?,
+    onSelect: (String) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Saved TVs (${profiles.size})",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        profiles.forEach { tv ->
+            val isActive = tv.id == activeProfileId
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color =
+                    if (isActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                border =
+                    if (isActive) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                    } else {
+                        null
+                    },
+                modifier = Modifier.fillMaxWidth().clickable { onSelect(tv.id) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isActive) Icons.Rounded.CheckCircle else Icons.Rounded.Tv,
+                        contentDescription = null,
+                        tint =
+                            if (isActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tv.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isActive) "${tv.preferredHost} · Active" else tv.preferredHost,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { onRemove(tv.id) }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Remove ${tv.displayName}",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DiscoveryAndSetupContent(
+    savedProfiles: List<PairedTvProfile>,
+    activeProfileId: String?,
     discoveryState: DiscoveryUiState,
     pairingState: PairingUiState,
     host: String,
@@ -189,9 +288,25 @@ private fun DiscoveryAndSetupContent(
     onHostChange: (String) -> Unit,
     onDisplayNameChange: (String) -> Unit,
     onMacChange: (String) -> Unit,
+    onSelectSavedTv: (String) -> Unit,
+    onRemoveSavedTv: (String) -> Unit,
     onStartDiscovery: (Boolean) -> Unit,
     onStartPairing: () -> Unit
 ) {
+    if (savedProfiles.isNotEmpty()) {
+        SavedTvsSection(
+            profiles = savedProfiles,
+            activeProfileId = activeProfileId,
+            onSelect = onSelectSavedTv,
+            onRemove = onRemoveSavedTv
+        )
+        HorizontalDivider()
+        Text(
+            text = "Pair a new or existing TV",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
     DiscoveryButtonsRow(
         isScanning = discoveryState is DiscoveryUiState.Scanning,
         onStartDiscovery = onStartDiscovery

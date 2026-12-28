@@ -77,6 +77,7 @@ internal object WidgetSnapshotMapper {
         when {
             volume == null -> null
             !rawLevelOnly && volume.isMuted -> "Muted"
+            volume.max <= 0 && volume.level == 0 -> null
             else -> "Vol ${volume.level}"
         }
 }

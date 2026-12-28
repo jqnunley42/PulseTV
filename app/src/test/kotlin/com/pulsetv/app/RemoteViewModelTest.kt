@@ -305,6 +305,73 @@ class RemoteViewModelTest {
         assertEquals(snapshot, decoded)
     }
 
+    @Test
+    fun hidesBogusZeroMaxEarcVolumeAndFormatsActiveAppAndSleepTimer() =
+        runTest(testDispatcher) {
+            viewModel.uiState.test {
+                awaitItem()
+                fakeCoordinator.mutableState.update {
+                    it.copy(
+                        profile = sampleProfile(),
+                        sessionState = RemoteSessionState.Ready,
+                        sleepTimerRemainingSec = 1_500,
+                        telemetry =
+                            TvTelemetryState(
+                                volume = TvVolumeState(level = 0, max = 0, isMuted = false),
+                                foregroundPackage = "com.google.android.youtube.tv"
+                            )
+                    )
+                }
+                val live = awaitItem()
+                assertNull(live.volumeBadge)
+                assertEquals("YouTube", live.activeAppLabel)
+                assertEquals("25m", live.sleepTimerBadge)
+                assertEquals(
+                    "Netflix",
+                    com.pulsetv.app.ui.TvAppNameFormatter
+                        .format("com.netflix.ninja")
+                )
+                assertEquals(
+                    "Prime",
+                    com.pulsetv.app.widget
+                        .formatWidgetShortcutLabel("Prime Video")
+                )
+                assertEquals(
+                    "Disney+",
+                    com.pulsetv.app.widget
+                        .formatWidgetShortcutLabel("Disney+")
+                )
+                assertEquals(
+                    "MySuper…",
+                    com.pulsetv.app.widget
+                        .formatWidgetShortcutLabel("MySuperLongStreamingApp")
+                )
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun sendTextAndEnterAndExtraActionsForwardToCoordinator() =
+        runTest(testDispatcher) {
+            viewModel.sendTextAndEnter("dune")
+            advanceTimeBy(200L)
+            advanceUntilIdle()
+            assertEquals(listOf("dune"), fakeCoordinator.sentTexts)
+            assertEquals(listOf(TvKeyCodes.ENTER to KeyDirection.SHORT), fakeCoordinator.sentKeys)
+
+            viewModel.performExtraAction(
+                com.pulsetv.app.coordinator.ExtraControlAction
+                    .SetSleepTimer(30)
+            )
+            viewModel.performExtraAction(
+                com.pulsetv.app.coordinator.ExtraControlAction.RunRoutine(
+                    com.pulsetv.app.coordinator.QuickRoutine.PAUSE_AND_MUTE
+                )
+            )
+            advanceUntilIdle()
+            assertEquals(2, fakeCoordinator.extraActions.size)
+        }
+
     private fun sampleProfile(): PairedTvProfile =
         PairedTvProfile(
             displayName = "Living Room TCL",
@@ -323,7 +390,9 @@ private class FakeRemoteCoordinator : RemoteCoordinatorPort {
 
     var smartPowerCalls: Int = 0
     val sentKeys = mutableListOf<Pair<Int, KeyDirection>>()
+    val sentTexts = mutableListOf<String>()
     val preferenceActions = mutableListOf<PreferenceAction>()
+    val extraActions = mutableListOf<com.pulsetv.app.coordinator.ExtraControlAction>()
     val resetCalls = mutableListOf<Boolean>()
 
     override fun setUiActive(active: Boolean) = Unit
@@ -343,7 +412,10 @@ private class FakeRemoteCoordinator : RemoteCoordinatorPort {
 
     override suspend fun launchAppLink(uri: String): Boolean = true
 
-    override suspend fun sendText(text: String): Boolean = true
+    override suspend fun sendText(text: String): Boolean {
+        sentTexts.add(text)
+        return true
+    }
 
     override suspend fun sendWolPacket(): Boolean = true
 
@@ -395,7 +467,7 @@ private class FakeRemoteCoordinator : RemoteCoordinatorPort {
                     )
                 mutableState.update { it.copy(appShortcuts = it.appShortcuts + created) }
             }
-            is ShortcutAction.Update -> Unit
+            is ShortcutAction.Update, is ShortcutAction.PinToTop -> Unit
             is ShortcutAction.Delete ->
                 mutableState.update { state ->
                     state.copy(appShortcuts = state.appShortcuts.filterNot { it.id == action.id })
@@ -416,5 +488,9 @@ private class FakeRemoteCoordinator : RemoteCoordinatorPort {
         } else {
             mutableState.update { it.copy(profile = null) }
         }
+    }
+
+    override suspend fun performExtraAction(action: com.pulsetv.app.coordinator.ExtraControlAction) {
+        extraActions.add(action)
     }
 }

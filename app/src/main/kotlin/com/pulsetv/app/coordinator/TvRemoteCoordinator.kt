@@ -127,6 +127,45 @@ class TvRemoteCoordinator(
             ioDispatcher = ioDispatcher
         )
 
+    private val extraControlsController =
+        ExtraControlsController(
+            profileRepository = dataContainer.tvProfileRepository,
+            scope = scope,
+            ioDispatcher = ioDispatcher,
+            host =
+                object : ExtraControlsHost {
+                    override fun currentState(): CoordinatorState = _state.value
+
+                    override suspend fun onActiveProfileChanged(selected: PairedTvProfile) {
+                        adb.resetAndClose()
+                        _state.update { it.copy(profile = selected) }
+                        ensureSessionStartedIfEligible(forceRecreate = true)
+                    }
+
+                    override suspend fun onDisposeActiveSession() {
+                        sessionPool.dispose()
+                        adb.resetAndClose()
+                    }
+
+                    override fun onSleepTimerSecondsChanged(remainingSec: Int?) {
+                        _state.update { it.copy(sleepTimerRemainingSec = remainingSec) }
+                    }
+
+                    override suspend fun sendKey(
+                        keyCode: Int,
+                        direction: KeyDirection
+                    ): Boolean = this@TvRemoteCoordinator.sendKey(keyCode, direction)
+
+                    override suspend fun pushWidgetSnapshot() {
+                        pushCurrentWidgetSnapshot()
+                    }
+
+                    override fun emitMessage(text: String) {
+                        this@TvRemoteCoordinator.emitMessage(text)
+                    }
+                }
+        )
+
     init {
         startObservers()
     }
@@ -364,6 +403,10 @@ class TvRemoteCoordinator(
                     repo.setEnableAdbControls(action.accepted)
                     if (!action.accepted) adb.resetAndClose()
                 }
+                is PreferenceAction.SetKeepScreenOn -> repo.setKeepScreenOn(action.enabled)
+                is PreferenceAction.SetHapticFeedback -> repo.setHapticFeedbackEnabled(action.enabled)
+                is PreferenceAction.SetFoldRemoteOnRight -> repo.setFoldRemoteOnRight(action.enabled)
+                is PreferenceAction.SetAutoOpenKeyboard -> repo.setAutoOpenKeyboardOnTvInput(action.enabled)
             }
         }
 
@@ -375,6 +418,10 @@ class TvRemoteCoordinator(
                     is ShortcutAction.Add -> repo.addCustomShortcut(action.label, action.uri)
                     is ShortcutAction.Update -> repo.updateCustomShortcut(action.id, action.label, action.uri)
                     is ShortcutAction.Delete -> repo.removeCustomShortcut(action.id)
+                    is ShortcutAction.PinToTop -> {
+                        repo.pinShortcutToTop(action.id)
+                        emitMessage("Pinned to top of Quick Apps & Widget.")
+                    }
                 }
                 Result.success(Unit)
             } catch (ex: IllegalArgumentException) {
@@ -402,6 +449,7 @@ class TvRemoteCoordinator(
 
     override suspend fun resetVaultOrPairing(resetCorruptedVault: Boolean) =
         withContext(ioDispatcher) {
+            extraControlsController.cancelSleepTimer()
             sessionPool.dispose()
             adb.resetAndClose()
             identityProvider.clearCache()
@@ -415,6 +463,11 @@ class TvRemoteCoordinator(
             }
             _state.update { it.copy(pairingState = PairingUiState.Idle) }
             pushCurrentWidgetSnapshot()
+        }
+
+    override suspend fun performExtraAction(action: ExtraControlAction) =
+        withContext(ioDispatcher) {
+            extraControlsController.perform(action)
         }
 
     suspend fun resetCorruptedVault() {
@@ -443,6 +496,11 @@ class TvRemoteCoordinator(
                 _state.update { it.copy(profile = profile) }
                 if (profile == null) sessionPool.dispose()
                 if (profile != null && uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
+            }
+        }
+        scope.launch {
+            dataContainer.tvProfileRepository.profiles.collectLatest { savedProfiles ->
+                _state.update { it.copy(profiles = savedProfiles) }
             }
         }
         scope.launch {

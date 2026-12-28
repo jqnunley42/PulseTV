@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pulsetv.app.coordinator.AdbAction
+import com.pulsetv.app.coordinator.ExtraControlAction
 import com.pulsetv.app.coordinator.FoldSecondaryTab
 import com.pulsetv.app.coordinator.PairingAction
 import com.pulsetv.app.coordinator.PreferenceAction
@@ -65,6 +66,7 @@ class RemoteViewModel(
         combine(coordinator.state, localChrome) { coord, chrome ->
             RemoteUiState(
                 profile = coord.profile,
+                profiles = coord.profiles,
                 sessionState = coord.sessionState,
                 telemetry = coord.telemetry,
                 networkRoute = coord.networkRoute,
@@ -76,6 +78,7 @@ class RemoteViewModel(
                 adbState = coord.adbState,
                 clientCertFingerprintHex = coord.clientCertFingerprintHex,
                 isSmartWaking = coord.isSmartWaking,
+                sleepTimerRemainingSec = coord.sleepTimerRemainingSec,
                 activeTab = chrome.activeTab,
                 foldSecondaryTab = chrome.foldSecondaryTab,
                 touchpadMode = chrome.touchpadOverride ?: coord.preferences.defaultTouchpadMode,
@@ -95,6 +98,7 @@ class RemoteViewModel(
                 coordinator.state.value.let { coord ->
                     RemoteUiState(
                         profile = coord.profile,
+                        profiles = coord.profiles,
                         sessionState = coord.sessionState,
                         telemetry = coord.telemetry,
                         networkRoute = coord.networkRoute,
@@ -106,6 +110,7 @@ class RemoteViewModel(
                         adbState = coord.adbState,
                         clientCertFingerprintHex = coord.clientCertFingerprintHex,
                         isSmartWaking = coord.isSmartWaking,
+                        sleepTimerRemainingSec = coord.sleepTimerRemainingSec,
                         touchpadMode = coord.preferences.defaultTouchpadMode
                     )
                 }
@@ -191,6 +196,15 @@ class RemoteViewModel(
         launchAction { coordinator.sendText(text) }
     }
 
+    fun sendTextAndEnter(text: String) {
+        launchAction {
+            if (coordinator.sendText(text)) {
+                delay(TEXT_SUBMIT_DELAY_MS)
+                coordinator.sendKey(TvKeyCodes.ENTER, KeyDirection.SHORT)
+            }
+        }
+    }
+
     fun startDiscovery(explicitSubnetScan: Boolean) {
         coordinator.startDiscovery(explicitSubnetScan)
     }
@@ -201,6 +215,10 @@ class RemoteViewModel(
 
     fun performAdbAction(action: AdbAction) {
         launchAction { coordinator.performAdbAction(action) }
+    }
+
+    fun performExtraAction(action: ExtraControlAction) {
+        launchAction { coordinator.performExtraAction(action) }
     }
 
     /** Handles preference changes while enforcing the mandatory ADB security warning gate. */
@@ -232,7 +250,7 @@ class RemoteViewModel(
             when (action) {
                 is ShortcutAction.Add -> validateShortcutFields(action.label, action.uri)
                 is ShortcutAction.Update -> validateShortcutFields(action.label, action.uri)
-                is ShortcutAction.Delete -> null
+                is ShortcutAction.Delete, is ShortcutAction.PinToTop -> null
             }
         if (validationError != null) {
             localChrome.update { it.copy(shortcutEditorError = validationError) }
@@ -283,6 +301,7 @@ class RemoteViewModel(
     companion object {
         private const val STOP_TIMEOUT_MS: Long = 5_000L
         private const val RAW_LONG_PRESS_MS: Long = 650L
+        private const val TEXT_SUBMIT_DELAY_MS: Long = 120L
 
         /** Creates a [ViewModelProvider.Factory] injecting [coordinator]. */
         fun factory(coordinator: RemoteCoordinatorPort): ViewModelProvider.Factory =

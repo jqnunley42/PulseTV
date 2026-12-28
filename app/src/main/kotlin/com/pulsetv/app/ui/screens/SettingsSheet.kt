@@ -51,7 +51,8 @@ fun SettingsSheet(
     uiState: RemoteUiState,
     onDismiss: () -> Unit,
     onPreferenceAction: (PreferenceAction) -> Unit,
-    onSaveProfileNetwork: (staticIp: String?, macAddress: String?) -> Unit
+    onSaveProfileNetwork: (staticIp: String?, macAddress: String?) -> Unit,
+    onRenameActiveTv: (String) -> Unit = {}
 ) {
     val prefs = uiState.preferences
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -77,9 +78,15 @@ fun SettingsSheet(
             if (uiState.profile != null) {
                 HorizontalDivider()
                 NetworkOverridesSection(
+                    initialDisplayName = uiState.profile.displayName,
                     initialStaticIp = uiState.profile.staticIpOverride.orEmpty(),
                     initialMac = uiState.profile.macAddress.orEmpty(),
-                    onSave = onSaveProfileNetwork
+                    onSave = { name, staticIp, mac ->
+                        if (name.isNotBlank() && name != uiState.profile.displayName) {
+                            onRenameActiveTv(name)
+                        }
+                        onSaveProfileNetwork(staticIp, mac)
+                    }
                 )
             }
             HorizontalDivider()
@@ -126,10 +133,34 @@ private fun BehaviorTogglesSection(
         onCheckedChange = { onPreferenceAction(PreferenceAction.SetHardwareVolumeIntercept(it)) }
     )
     PreferenceToggleRow(
+        title = "Tactile haptics",
+        subtitle = "Crisp vibration feedback on keycaps, wheel, and volume clicks",
+        checked = prefs.hapticFeedbackEnabled,
+        onCheckedChange = { onPreferenceAction(PreferenceAction.SetHapticFeedback(it)) }
+    )
+    PreferenceToggleRow(
+        title = "Keep screen awake",
+        subtitle = "Prevent phone display from sleeping while PulseTV is open",
+        checked = prefs.keepScreenOn,
+        onCheckedChange = { onPreferenceAction(PreferenceAction.SetKeepScreenOn(it)) }
+    )
+    PreferenceToggleRow(
+        title = "Right-side remote (unfolded)",
+        subtitle = "Place primary remote on the right pane for right-handed use",
+        checked = prefs.foldRemoteOnRight,
+        onCheckedChange = { onPreferenceAction(PreferenceAction.SetFoldRemoteOnRight(it)) }
+    )
+    PreferenceToggleRow(
         title = "Default touchpad mode",
         subtitle = "Start in swipe touchpad instead of 5-way D-Pad",
         checked = prefs.defaultTouchpadMode,
         onCheckedChange = { onPreferenceAction(PreferenceAction.SetDefaultTouchpadMode(it)) }
+    )
+    PreferenceToggleRow(
+        title = "Auto-open keyboard on TV input",
+        subtitle = "Automatically pop up phone keyboard when a TV search field opens",
+        checked = prefs.autoOpenKeyboardOnTvInput,
+        onCheckedChange = { onPreferenceAction(PreferenceAction.SetAutoOpenKeyboard(it)) }
     )
     PreferenceToggleRow(
         title = "Allow VPN / custom route",
@@ -172,13 +203,23 @@ private fun WidgetOpacitySection(
 
 @Composable
 private fun NetworkOverridesSection(
+    initialDisplayName: String,
     initialStaticIp: String,
     initialMac: String,
-    onSave: (String?, String?) -> Unit
+    onSave: (String, String?, String?) -> Unit
 ) {
+    var displayName by rememberSaveable(initialDisplayName) { mutableStateOf(initialDisplayName) }
     var staticIp by rememberSaveable(initialStaticIp) { mutableStateOf(initialStaticIp) }
     var macAddress by rememberSaveable(initialMac) { mutableStateOf(initialMac) }
-    Text(text = "TV Network Overrides", style = MaterialTheme.typography.titleSmall)
+    Text(text = "Active TV Profile & Network", style = MaterialTheme.typography.titleSmall)
+    OutlinedTextField(
+        value = displayName,
+        onValueChange = { displayName = it },
+        label = { Text("TV name") },
+        placeholder = { Text("Living Room TV") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
     OutlinedTextField(
         value = staticIp,
         onValueChange = { staticIp = it },
@@ -196,10 +237,16 @@ private fun NetworkOverridesSection(
         modifier = Modifier.fillMaxWidth()
     )
     Button(
-        onClick = { onSave(staticIp.trim().ifEmpty { null }, macAddress.trim().ifEmpty { null }) },
+        onClick = {
+            onSave(
+                displayName.trim(),
+                staticIp.trim().ifEmpty { null },
+                macAddress.trim().ifEmpty { null }
+            )
+        },
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     ) {
-        Text("Save Network Overrides")
+        Text("Save TV Settings")
     }
 }
 

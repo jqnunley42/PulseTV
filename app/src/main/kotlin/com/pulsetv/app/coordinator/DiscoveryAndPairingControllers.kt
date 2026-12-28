@@ -248,6 +248,7 @@ internal class PairingController(
                 closeLocked()
                 val profile =
                     PairedTvProfile(
+                        id = "tv-${result.serverPin.certSha256Hex.take(12)}",
                         displayName = meta.displayName.ifBlank { result.serverName },
                         cachedIp = meta.host,
                         staticIpOverride = null,

@@ -71,28 +71,6 @@ private val PulseDarkColorScheme =
         error = Color(0xFFFF6B78)
     )
 
-private val PulseAmoledColorScheme =
-    darkColorScheme(
-        primary = Color(0xFF9AC5FF),
-        onPrimary = Color(0xFF002652),
-        primaryContainer = Color(0xFF0E2C52),
-        onPrimaryContainer = Color(0xFFE3EEFF),
-        secondary = Color(0xFF9DD9CA),
-        background = PureBlack,
-        surface = PureBlack,
-        surfaceContainerLowest = PureBlack,
-        surfaceContainerLow = AmoledSurface,
-        surfaceContainer = AmoledSurface,
-        surfaceContainerHigh = AmoledSurfaceHigh,
-        surfaceContainerHighest = Color(0xFF1C2330),
-        surfaceVariant = AmoledSurfaceHigh,
-        onBackground = Color(0xFFF5F7FA),
-        onSurface = Color(0xFFF5F7FA),
-        onSurfaceVariant = Color(0xFFAEBACB),
-        outline = AmoledOutline,
-        error = Color(0xFFFF7582)
-    )
-
 private val PulseLightColorScheme =
     lightColorScheme(
         primary = LightPrimary,
@@ -180,9 +158,21 @@ fun PulseTvTheme(
                 if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             ThemeMode.LIGHT -> PulseLightColorScheme
             ThemeMode.DARK -> PulseDarkColorScheme
-            ThemeMode.AMOLED_BLACK -> PulseAmoledColorScheme
+            ThemeMode.AMOLED_BLACK ->
+                dynamicDarkColorScheme(context).copy(
+                    background = PureBlack,
+                    surface = PureBlack,
+                    surfaceContainerLowest = PureBlack,
+                    surfaceContainerLow = AmoledSurface,
+                    surfaceContainer = AmoledSurface,
+                    surfaceContainerHigh = AmoledSurfaceHigh,
+                    surfaceContainerHighest = Color(0xFF1C2330),
+                    surfaceVariant = AmoledSurfaceHigh,
+                    outline = AmoledOutline
+                )
         }
-    val statusColors = if (useDark) DarkStatusColors else LightStatusColors
+    val baseStatus = if (useDark) DarkStatusColors else LightStatusColors
+    val statusColors = baseStatus.copy(keyCapPressed = colorScheme.primaryContainer)
 
     CompositionLocalProvider(LocalPulseTvStatusColors provides statusColors) {
         MaterialTheme(

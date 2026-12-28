@@ -179,4 +179,68 @@ class TinkAndVaultRepositoriesTest {
             assertTrue(identityFailed)
             assertNull(store.get(StorageKeys.ENCRYPTED_ADB_IDENTITY))
         }
+
+    @Test
+    fun tvProfileRepositorySupportsMultipleTvsSwitchRenameAndRemoval() =
+        runTest {
+            val store = InMemoryKeyValueStore()
+            val engine = TinkAeadCipherEngine.createInMemoryForTesting()
+            val repo = TvProfileRepository(store, { engine }, {})
+
+            val livingRoom =
+                PairedTvProfile(
+                    id = "tv-aaa",
+                    displayName = "Living Room TCL",
+                    cachedIp = "192.168.50.18",
+                    pinnedCertSha256Hex = "a".repeat(64)
+                )
+            val bedroom =
+                PairedTvProfile(
+                    id = "tv-bbb",
+                    displayName = "Bedroom TV",
+                    cachedIp = "192.168.50.101",
+                    pinnedCertSha256Hex = "b".repeat(64)
+                )
+
+            repo.saveProfile(livingRoom)
+            repo.saveProfile(bedroom)
+
+            assertEquals(2, repo.profiles.first().size)
+            assertEquals("tv-bbb", repo.getProfile()?.id)
+
+            val switched = repo.selectProfile("tv-aaa")
+            assertEquals("Living Room TCL", switched?.displayName)
+            assertEquals("tv-aaa", repo.profile.first()?.id)
+
+            repo.updateDisplayName("Main QM7")
+            assertEquals("Main QM7", repo.getProfile()?.displayName)
+            assertEquals("Main QM7", repo.getProfiles().first { it.id == "tv-aaa" }.displayName)
+
+            assertTrue(repo.removeProfile("tv-aaa"))
+            assertEquals(1, repo.getProfiles().size)
+            assertEquals("tv-bbb", repo.getProfile()?.id)
+
+            assertTrue(repo.removeProfile("tv-bbb"))
+            assertTrue(repo.getProfiles().isEmpty())
+            assertNull(repo.getProfile())
+        }
+
+    @Test
+    fun tvProfileRepositoryMigratesLegacySingleProfileToMultiTvList() =
+        runTest {
+            val store = InMemoryKeyValueStore()
+            val engine = TinkAeadCipherEngine.createInMemoryForTesting()
+            val repo = TvProfileRepository(store, { engine }, {})
+            val legacy =
+                PairedTvProfile(
+                    displayName = "Legacy TV",
+                    cachedIp = "192.168.1.50",
+                    pinnedCertSha256Hex = "c".repeat(64)
+                )
+            repo.saveProfile(legacy)
+            store.remove(StorageKeys.ENCRYPTED_TV_PROFILES)
+
+            assertEquals(listOf(legacy), repo.profiles.first())
+            assertEquals(listOf(legacy), repo.getProfiles())
+        }
 }

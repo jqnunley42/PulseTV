@@ -89,9 +89,29 @@ class PulseTvGlanceWidget : GlanceAppWidget() {
 }
 
 private const val MAX_WIDGET_SHORTCUTS = 4
-private const val SHORTCUT_LABEL_MAX_CHARS = 10
+private const val WIDGET_SHORTCUT_MAX_CHARS = 8
 private const val FULL_OPACITY_PERCENT = 100
 private const val ALPHA_SCALE = 100f
+
+private val COMPACT_WIDGET_LABELS: Map<String, String> =
+    mapOf(
+        "prime video" to "Prime",
+        "youtube tv" to "YT TV",
+        "youtube kids" to "YT Kids",
+        "apple tv" to "AppleTV",
+        "apple tv+" to "AppleTV",
+        "paramount+" to "Paramnt+",
+        "crunchyroll" to "Crunchy"
+    )
+
+/** Formats an app shortcut label cleanly for narrow Glance widget pills without awkward mid-word clipping. */
+internal fun formatWidgetShortcutLabel(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    COMPACT_WIDGET_LABELS[clean.lowercase()]?.let { return it }
+    if (clean.length <= WIDGET_SHORTCUT_MAX_CHARS) return clean
+    return clean.take(WIDGET_SHORTCUT_MAX_CHARS - 1).trimEnd() + "…"
+}
 
 @Composable
 private fun PulseTvWidgetRoot(snapshot: WidgetSnapshot) {
@@ -103,9 +123,9 @@ private fun PulseTvWidgetRoot(snapshot: WidgetSnapshot) {
         modifier =
             GlanceModifier
                 .fillMaxSize()
-                .cornerRadius(24.dp)
+                .cornerRadius(26.dp)
                 .background(containerColor)
-                .padding(8.dp),
+                .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         when {
@@ -152,11 +172,14 @@ private fun CompactWidgetContent(snapshot: WidgetSnapshot) {
             firstIcon = R.drawable.ic_widget_power,
             firstDesc = context.getString(R.string.widget_cd_power),
             firstAction = PulseTvWidgetActionCallback.powerAction(),
-            firstTint = GlanceTheme.colors.error,
+            firstTint = GlanceTheme.colors.onErrorContainer,
+            firstBackground = GlanceTheme.colors.errorContainer,
             secondIcon = R.drawable.ic_widget_volume_off,
             secondDesc = context.getString(R.string.widget_cd_mute),
             secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_MUTE),
-            secondTint = if (snapshot.isMuted) GlanceTheme.colors.primary else GlanceTheme.colors.onSurface,
+            secondTint = if (snapshot.isMuted) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
+            secondBackground =
+                if (snapshot.isMuted) GlanceTheme.colors.primaryContainer else GlanceTheme.colors.surfaceVariant,
             thirdIcon = R.drawable.ic_widget_volume_up,
             thirdDesc = context.getString(R.string.widget_cd_volume_up),
             thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_UP),
@@ -211,7 +234,8 @@ private fun StandardLeftControls(
                 iconRes = R.drawable.ic_widget_power,
                 contentDescription = context.getString(R.string.widget_cd_power),
                 onClick = PulseTvWidgetActionCallback.powerAction(),
-                tintColor = GlanceTheme.colors.error,
+                backgroundColor = GlanceTheme.colors.errorContainer,
+                tintColor = GlanceTheme.colors.onErrorContainer,
                 modifier = GlanceModifier.defaultWeight().fillMaxHeight()
             )
             Spacer(modifier = GlanceModifier.width(4.dp))
@@ -219,7 +243,10 @@ private fun StandardLeftControls(
                 iconRes = R.drawable.ic_widget_volume_off,
                 contentDescription = context.getString(R.string.widget_cd_mute),
                 onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_MUTE),
-                tintColor = if (snapshot.isMuted) GlanceTheme.colors.primary else GlanceTheme.colors.onSurface,
+                backgroundColor =
+                    if (snapshot.isMuted) GlanceTheme.colors.primaryContainer else GlanceTheme.colors.surfaceVariant,
+                tintColor =
+                    if (snapshot.isMuted) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
                 modifier = GlanceModifier.defaultWeight().fillMaxHeight()
             )
         }
@@ -271,7 +298,8 @@ private fun ExpandedWidgetContent(snapshot: WidgetSnapshot) {
                 topIcon = R.drawable.ic_widget_power,
                 topDesc = context.getString(R.string.widget_cd_power),
                 topAction = PulseTvWidgetActionCallback.powerAction(),
-                topTint = GlanceTheme.colors.error,
+                topTint = GlanceTheme.colors.onErrorContainer,
+                topBackground = GlanceTheme.colors.errorContainer,
                 middleIcon = R.drawable.ic_widget_volume_up,
                 middleDesc = context.getString(R.string.widget_cd_volume_up),
                 middleAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_UP),
@@ -287,7 +315,9 @@ private fun ExpandedWidgetContent(snapshot: WidgetSnapshot) {
                 topIcon = R.drawable.ic_widget_volume_off,
                 topDesc = context.getString(R.string.widget_cd_mute),
                 topAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_MUTE),
-                topTint = if (snapshot.isMuted) GlanceTheme.colors.primary else GlanceTheme.colors.onSurface,
+                topTint = if (snapshot.isMuted) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
+                topBackground =
+                    if (snapshot.isMuted) GlanceTheme.colors.primaryContainer else GlanceTheme.colors.surfaceVariant,
                 middleIcon = R.drawable.ic_widget_home,
                 middleDesc = context.getString(R.string.widget_cd_home),
                 middleAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.HOME),
@@ -313,6 +343,7 @@ private fun ExpandedSideColumn(
     topDesc: String,
     topAction: Action,
     topTint: ColorProvider,
+    topBackground: ColorProvider,
     @DrawableRes middleIcon: Int,
     middleDesc: String,
     middleAction: Action,
@@ -326,6 +357,7 @@ private fun ExpandedSideColumn(
             iconRes = topIcon,
             contentDescription = topDesc,
             onClick = topAction,
+            backgroundColor = topBackground,
             tintColor = topTint,
             modifier = GlanceModifier.fillMaxWidth().defaultWeight()
         )
@@ -354,6 +386,13 @@ private fun ExpandedUtilityRow() {
         verticalAlignment = Alignment.CenterVertically
     ) {
         WidgetIconButton(
+            iconRes = R.drawable.ic_widget_rewind,
+            contentDescription = context.getString(R.string.widget_cd_rewind),
+            onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.MEDIA_SKIP_BACKWARD),
+            modifier = GlanceModifier.defaultWeight().fillMaxHeight()
+        )
+        Spacer(modifier = GlanceModifier.width(6.dp))
+        WidgetIconButton(
             iconRes = R.drawable.ic_widget_play_pause,
             contentDescription = context.getString(R.string.widget_cd_play_pause),
             onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.MEDIA_PLAY_PAUSE),
@@ -361,16 +400,16 @@ private fun ExpandedUtilityRow() {
         )
         Spacer(modifier = GlanceModifier.width(6.dp))
         WidgetIconButton(
-            iconRes = R.drawable.ic_widget_input,
-            contentDescription = context.getString(R.string.widget_cd_input),
-            onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.TV_INPUT),
+            iconRes = R.drawable.ic_widget_fast_forward,
+            contentDescription = context.getString(R.string.widget_cd_fast_forward),
+            onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.MEDIA_SKIP_FORWARD),
             modifier = GlanceModifier.defaultWeight().fillMaxHeight()
         )
         Spacer(modifier = GlanceModifier.width(6.dp))
         WidgetIconButton(
-            iconRes = R.drawable.ic_widget_open_app,
-            contentDescription = context.getString(R.string.widget_cd_open_app),
-            onClick = actionStartActivity<MainActivity>(),
+            iconRes = R.drawable.ic_widget_input,
+            contentDescription = context.getString(R.string.widget_cd_input),
+            onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.TV_INPUT),
             modifier = GlanceModifier.defaultWeight().fillMaxHeight()
         )
     }
@@ -563,7 +602,7 @@ private fun WidgetShortcutsRow(shortcuts: List<AppShortcut>) {
                 Spacer(modifier = GlanceModifier.width(4.dp))
             }
             WidgetTextButton(
-                label = shortcut.label.take(SHORTCUT_LABEL_MAX_CHARS),
+                label = formatWidgetShortcutLabel(shortcut.label),
                 onClick = PulseTvWidgetActionCallback.appLinkAction(shortcut.uri),
                 backgroundColor = GlanceTheme.colors.surfaceVariant,
                 contentColor = GlanceTheme.colors.onSurfaceVariant,
@@ -588,13 +627,16 @@ private fun CompactKeyRow(
     @DrawableRes thirdIcon: Int,
     thirdDesc: String,
     thirdAction: Action,
-    modifier: GlanceModifier = GlanceModifier
+    modifier: GlanceModifier = GlanceModifier,
+    firstBackground: ColorProvider = GlanceTheme.colors.surfaceVariant,
+    secondBackground: ColorProvider = GlanceTheme.colors.surfaceVariant
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         WidgetIconButton(
             iconRes = firstIcon,
             contentDescription = firstDesc,
             onClick = firstAction,
+            backgroundColor = firstBackground,
             tintColor = firstTint,
             iconSize = 18.dp,
             cornerRadiusDp = 12.dp,
@@ -605,6 +647,7 @@ private fun CompactKeyRow(
             iconRes = secondIcon,
             contentDescription = secondDesc,
             onClick = secondAction,
+            backgroundColor = secondBackground,
             tintColor = secondTint,
             iconSize = 18.dp,
             cornerRadiusDp = 12.dp,
@@ -665,7 +708,8 @@ private fun WidgetTextButton(
             modifier
                 .cornerRadius(cornerRadiusDp)
                 .background(backgroundColor)
-                .clickable(onClick),
+                .clickable(onClick)
+                .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

@@ -3,7 +3,13 @@ package com.pulsetv.app.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +23,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.FilledTonalButton
@@ -31,12 +41,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,77 +58,189 @@ import com.pulsetv.app.ui.RemoteUiState
 import com.pulsetv.app.ui.theme.PulseTvColors
 import com.pulsetv.core.protocol.RemoteSessionState
 
-/** Slim top header displaying live status dot, TV name, volume badge, pairing, and settings triggers. */
+/**
+ * Slim top status header displaying live pulsing dot, tappable TV switcher title,
+ * active app subtitle, sleep timer chip, volume badge, optional fold-pane swap, pairing, and settings.
+ */
 @Composable
 fun PulseTvStatusHeader(
     uiState: RemoteUiState,
     onOpenPairing: () -> Unit,
     onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showSwapPaneButton: Boolean = false,
+    onSwapFoldPane: (() -> Unit)? = null,
+    onCancelSleepTimer: (() -> Unit)? = null
 ) {
     val dotColor = resolveStatusDotColor(uiState)
+    val isPulsing = isTransitioningState(uiState)
+    val subtitle = buildHeaderSubtitle(uiState)
+    val hasMultipleTvs = uiState.profiles.size > 1
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         tonalElevation = 1.dp
     ) {
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            Row(
                 modifier =
                     Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                        .semantics { contentDescription = uiState.statusLabel }
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button, onClick = onOpenPairing)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPulseDot(color = dotColor, pulsing = isPulsing, description = uiState.statusLabel)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = uiState.profile?.displayName ?: "PulseTV",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (hasMultipleTvs) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Switch TV",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            HeaderBadgesAndActions(
+                uiState = uiState,
+                showSwapPaneButton = showSwapPaneButton,
+                onSwapFoldPane = onSwapFoldPane,
+                onCancelSleepTimer = onCancelSleepTimer,
+                onOpenPairing = onOpenPairing,
+                onOpenSettings = onOpenSettings
             )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = uiState.profile?.displayName ?: "PulseTV",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = uiState.statusLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            uiState.volumeBadge?.let { badge ->
-                VolumeStatusBadge(
-                    label = badge,
-                    isMuted = uiState.telemetry.volume?.isMuted == true
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-            IconButton(
-                onClick = onOpenPairing,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Devices,
-                    contentDescription = "Pair or switch TV"
-                )
-            }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Settings"
-                )
-            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderBadgesAndActions(
+    uiState: RemoteUiState,
+    showSwapPaneButton: Boolean,
+    onSwapFoldPane: (() -> Unit)?,
+    onCancelSleepTimer: (() -> Unit)?,
+    onOpenPairing: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    uiState.sleepTimerBadge?.let { remaining ->
+        SleepTimerHeaderBadge(
+            label = remaining,
+            onClick = { onCancelSleepTimer?.invoke() }
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+    }
+    uiState.volumeBadge?.let { badge ->
+        VolumeStatusBadge(
+            label = badge,
+            isMuted = uiState.telemetry.volume?.isMuted == true
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+    }
+    if (showSwapPaneButton && onSwapFoldPane != null) {
+        IconButton(onClick = onSwapFoldPane, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.SwapHoriz,
+                contentDescription = "Swap remote side for one-handed use"
+            )
+        }
+    }
+    IconButton(onClick = onOpenPairing, modifier = Modifier.size(44.dp)) {
+        Icon(imageVector = Icons.Rounded.Devices, contentDescription = "Pair or switch TV")
+    }
+    IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
+        Icon(imageVector = Icons.Rounded.Settings, contentDescription = "Settings")
+    }
+}
+
+@Composable
+private fun StatusPulseDot(
+    color: Color,
+    pulsing: Boolean,
+    description: String
+) {
+    val alpha =
+        if (pulsing) {
+            val transition = rememberInfiniteTransition(label = "status_pulse")
+            val animated by transition.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.28f,
+                animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                label = "pulse_alpha"
+            )
+            animated
+        } else {
+            1f
+        }
+    Box(
+        modifier =
+            Modifier
+                .size(10.dp)
+                .alpha(alpha)
+                .clip(CircleShape)
+                .background(color)
+                .semantics { contentDescription = description }
+    )
+}
+
+@Composable
+private fun SleepTimerHeaderBadge(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "Cancel sleep timer ($label remaining)" }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bedtime,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
     }
 }
@@ -125,8 +250,11 @@ private fun VolumeStatusBadge(
     label: String,
     isMuted: Boolean
 ) {
+    val containerColor =
+        if (isMuted) PulseTvColors.status.danger.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val contentColor = if (isMuted) PulseTvColors.status.danger else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = containerColor,
         shape = RoundedCornerShape(12.dp)
     ) {
         Row(
@@ -135,30 +263,36 @@ private fun VolumeStatusBadge(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                imageVector =
+                    if (isMuted) {
+                        Icons.AutoMirrored.Rounded.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Rounded.VolumeUp
+                    },
                 contentDescription = null,
                 modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = contentColor
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = contentColor
             )
         }
     }
 }
 
-/** Stacked actionable banners for cellular fallback, permission denial, pin mismatch, vault reset, or onboarding. */
+/** Stacked actionable banners for cellular fallback, permission denial, pin mismatch, vault reset, or TV keyboard prompt. */
 @Composable
 fun StatusBannersColumn(
     uiState: RemoteUiState,
     onOpenPairing: () -> Unit,
     onResetVault: () -> Unit,
     onRepairAfterPinMismatch: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showKeyboardPrompt: Boolean = false,
+    onOpenKeyboard: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -192,39 +326,55 @@ fun StatusBannersColumn(
                 onAction = onRepairAfterPinMismatch
             )
         }
-        if (uiState.showLocalNetworkBanner) {
+        NetworkAccessBanners(uiState = uiState)
+        if (showKeyboardPrompt && onOpenKeyboard != null) {
             ActionBanner(
-                icon = Icons.Rounded.Security,
-                title = "Local network access blocked",
-                body = "Open App Info → Permissions → Nearby devices, then return here.",
-                accentColor = PulseTvColors.status.danger,
-                actionLabel = "App Info",
-                onAction = {
-                    val intent =
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", context.packageName, null)
-                        )
-                    runCatching { context.startActivity(intent) }
-                }
+                icon = Icons.Rounded.Keyboard,
+                title = "TV text input active",
+                body = "Type directly from your phone keyboard.",
+                accentColor = MaterialTheme.colorScheme.primary,
+                actionLabel = "Type",
+                onAction = onOpenKeyboard
             )
         }
-        if (uiState.showCellularBanner) {
-            ActionBanner(
-                icon = Icons.Rounded.WifiOff,
-                title = "Wi-Fi needed",
-                body = "You are on cellular data. Join your home Wi-Fi or enable VPN routing in Settings.",
-                accentColor = PulseTvColors.status.cellular,
-                actionLabel = "Internet",
-                onAction = {
-                    val intent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                    val launched = runCatching { context.startActivity(intent) }.isSuccess
-                    if (!launched) {
-                        runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-                    }
+    }
+}
+
+@Composable
+private fun NetworkAccessBanners(uiState: RemoteUiState) {
+    val context = LocalContext.current
+    if (uiState.showLocalNetworkBanner) {
+        ActionBanner(
+            icon = Icons.Rounded.Security,
+            title = "Local network access blocked",
+            body = "Open App Info → Permissions → Nearby devices, then return here.",
+            accentColor = PulseTvColors.status.danger,
+            actionLabel = "App Info",
+            onAction = {
+                val intent =
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)
+                    )
+                runCatching { context.startActivity(intent) }
+            }
+        )
+    }
+    if (uiState.showCellularBanner) {
+        ActionBanner(
+            icon = Icons.Rounded.WifiOff,
+            title = "Wi-Fi needed",
+            body = "You are on cellular data. Join your home Wi-Fi or enable VPN routing in Settings.",
+            accentColor = PulseTvColors.status.cellular,
+            actionLabel = "Internet",
+            onAction = {
+                val intent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                val launched = runCatching { context.startActivity(intent) }.isSuccess
+                if (!launched) {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
                 }
-            )
-        }
+            }
+        )
     }
 }
 
@@ -270,13 +420,28 @@ private fun ActionBanner(
             }
             FilledTonalButton(
                 onClick = onAction,
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.heightIn(min = 44.dp)
             ) {
                 Text(text = actionLabel, maxLines = 1)
             }
         }
     }
 }
+
+private fun buildHeaderSubtitle(uiState: RemoteUiState): String {
+    val activeApp = uiState.activeAppLabel
+    return if (uiState.sessionState == RemoteSessionState.Ready && !activeApp.isNullOrBlank()) {
+        "${uiState.statusLabel} · $activeApp"
+    } else {
+        uiState.statusLabel
+    }
+}
+
+private fun isTransitioningState(uiState: RemoteUiState): Boolean =
+    uiState.sessionState is RemoteSessionState.Connecting ||
+        uiState.sessionState is RemoteSessionState.Handshaking ||
+        uiState.sessionState is RemoteSessionState.Reconnecting ||
+        uiState.isSmartWaking
 
 @Composable
 private fun resolveStatusDotColor(uiState: RemoteUiState): Color =
@@ -285,9 +450,6 @@ private fun resolveStatusDotColor(uiState: RemoteUiState): Color =
             PulseTvColors.status.danger
         uiState.showCellularBanner -> PulseTvColors.status.cellular
         uiState.sessionState == RemoteSessionState.Ready -> PulseTvColors.status.connected
-        uiState.sessionState is RemoteSessionState.Connecting ||
-            uiState.sessionState is RemoteSessionState.Handshaking ||
-            uiState.sessionState is RemoteSessionState.Reconnecting ||
-            uiState.isSmartWaking -> PulseTvColors.status.reconnecting
+        isTransitioningState(uiState) -> PulseTvColors.status.reconnecting
         else -> MaterialTheme.colorScheme.outline
     }

@@ -111,3 +111,23 @@
   - `TvRemoteSessionTest.executesAllOutboundWritesAndDisconnectOffMainCallerThread`: Uses a `BlockGuard`-style `SocketFactory` throwing on any main-thread `connect`, `OutputStream.write/flush/close`, or `Socket.close`, verifying `connectOnce`, `sendKey` (`SHORT`/`START_LONG`/`END_LONG`), `launchAppLink`, `sendText`, and `disconnect` execute with `0` main-thread violations.
 - **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`105/105` unit tests passing, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` count `0`, `Log.v/d/i` count `0`).
 
+## Polish, Bug Fixes & Power Features Pass
+
+- **Visual & functional bugs fixed:**
+  - Glance widget: fixed `"Prime Video"` -> `"Prime Vide"` clipping via `formatWidgetShortcutLabel`, replaced duplicate Open App button in `ExpandedUtilityRow` with `Rewind | Play/Pause | Fast Forward | Input`, upgraded `ic_widget_volume_up` / `ic_widget_volume_down` to crisp speaker `+`/`−` silhouettes, and elevated Power/Mute Material You container accents.
+  - Connection Diagnostics: fixed `"Clear Cache"` truncation in 3-button row and added collapsible mode on the Unfolded Quick Deck so logs are never clipped off-screen.
+  - eARC/CEC Volume: suppressed misleading `Vol 0` badge when external audio reports `volumeMax == 0 && level == 0 && !muted`.
+  - Dynamic Theming: derived `keyCapPressed` dynamically from `colorScheme.primaryContainer` and preserved dynamic accents over pure `#000000` surfaces in `AMOLED_BLACK`.
+  - Protocol/Catalog: mapped `Audio Track` to `KEYCODE_MEDIA_AUDIO_TRACK (222)` and added `Skip ±10s`, `App Switcher`, `All Apps`, `Last Channel`, and `RemoteImeShowRequest` nonce tracking.
+- **One-handed ergonomics & screen real estate:**
+  - Compact Cover Screen: full-height `BoxWithConstraints` layout with horizontal Quick Apps strip at top and bottom-anchored thumb zone (sculpted full-quadrant precision D-Pad wheel with zero dead gaps, micro-dot interactive Touchpad with directional pulse glow & long-press, quick `±10s / CC / TCL Gear` strip, spring-scale tactile buttons, and live-progress Volume Rocker with tap-to-Mute center pill).
+  - Unfolded Pixel Fold: 1-tap Left/Right pane swap for one-handed unfolded reach, plus upgraded `Quick Deck` (Live Status + Sleep Timer, Quick Apps with Pin-to-Top widget ordering, Direct HDMI/TCL Quick Controls, Smart Routines, and collapsible Diagnostics).
+- **New power features:**
+  - Multi-TV encrypted profiles (`TvProfileRepository` with automatic legacy migration + My TVs Switcher in `PairingSheet` + TV rename in `SettingsSheet`).
+  - TV Auto-Sleep Timer (`15m`–`90m`) with live header countdown badge and discrete `KEYCODE_SLEEP`.
+  - State-aware Smart Routines (`Pause & Mute`, `Unmute & Play`, `Skip Intro +30s`).
+  - Smart TV Keyboard (`QuickKeyboardSheet` with auto-focus, Gboard `ImeAction.Send`, `Send ↵`, Live Type streaming mode, and TV text-input active prompt/auto-open).
+  - Settings toggles for Keep Screen Awake, Tactile Haptics, Right-Side Unfolded Remote, and Auto-Open Keyboard.
+- **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`111/111` unit tests passing, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` count `0`, `Log.v/d/i` count `0`).
+
+

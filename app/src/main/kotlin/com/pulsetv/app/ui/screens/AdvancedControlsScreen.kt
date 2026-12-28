@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.pulsetv.app.coordinator.AdbAction
+import com.pulsetv.app.coordinator.QuickRoutine
 import com.pulsetv.app.coordinator.ShortcutAction
 import com.pulsetv.app.ui.AdvancedControlCatalog
 import com.pulsetv.app.ui.KeyButtonSpec
@@ -37,9 +38,8 @@ private val ColorKeyYellow = Color(0xFFF9AB00)
 private val ColorKeyBlue = Color(0xFF1A73E8)
 
 /**
- * Searchable Advanced Mode deck hosting all 10 required TV control sections.
- *
- * Notice ADB Power Panel is rendered only when `enableAdbControls && adbWarningAccepted`.
+ * Searchable Advanced Mode deck hosting routines, sleep timer, system/TCL controls, inputs,
+ * media, numpad, quick apps, keyboard, power, raw keycode lab, opt-in ADB, and diagnostics.
  */
 @Composable
 fun AdvancedControlsScreen(
@@ -54,6 +54,8 @@ fun AdvancedControlsScreen(
     onRawKeycodeChange: (String) -> Unit,
     onSendRawKeycode: (Boolean) -> Unit,
     onAdbAction: (AdbAction) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
+    onRunRoutine: (QuickRoutine) -> Unit,
     onSubnetRecoveryScan: () -> Unit,
     onOpenPairing: () -> Unit,
     onClearCache: () -> Unit,
@@ -77,6 +79,12 @@ fun AdvancedControlsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SearchFilterBar(query = query, onSearchQueryChange = onSearchQueryChange)
+        if (AdvancedControlCatalog.matchesQuery(query, "Sleep Timer Auto Standby Bedtime Status", "Timer")) {
+            LiveTvStatusAndSleepCard(uiState = uiState, onSetSleepTimer = onSetSleepTimer)
+        }
+        if (AdvancedControlCatalog.matchesQuery(query, "Smart Routines Pause Mute Resume Skip Intro 30s", "Routine")) {
+            SmartRoutinesSection(onRunRoutine = onRunRoutine)
+        }
         KeyButtonSection(title = "TCL / System Controls", items = systemItems, onSendKey = onSendKey)
         KeyButtonSection(title = "Direct Inputs", items = inputItems, onSendKey = onSendKey)
         KeyButtonSection(title = "Media Transport", items = mediaItems, onSendKey = onSendKey)
