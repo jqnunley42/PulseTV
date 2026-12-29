@@ -61,7 +61,8 @@ object WakeOnLanPacket {
 
 /** Transmits Wake-on-LAN UDP magic packets to limited and directed subnet broadcast addresses. */
 open class WakeOnLanSender(
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val socketBinder: (DatagramSocket) -> Unit = {}
 ) {
     /**
      * Sends magic packets for [macAddress] to `255.255.255.255` and optional [subnetBroadcast]
@@ -81,6 +82,7 @@ open class WakeOnLanSender(
                 }
                 val targets = buildTargetAddresses(subnetBroadcast)
                 DatagramSocket().use { socket ->
+                    socketBinder(socket)
                     socket.broadcast = true
                     targets.forEach { target ->
                         ports.forEach { port ->

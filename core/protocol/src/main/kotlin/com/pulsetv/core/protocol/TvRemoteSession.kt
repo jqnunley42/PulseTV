@@ -77,10 +77,11 @@ class TvRemoteSession(
     private val closed = AtomicBoolean(false)
 
     /**
-     * Performs a single connection attempt and suspends until the session reaches [RemoteSessionState.Ready]
-     * or fails. Intended for cold widget dispatches without spawning a background reconnect loop.
+     * Performs a connection attempt and suspends until the session reaches [RemoteSessionState.Ready]
+     * or fails. When [autoLoop] is `false` (default for cold widget dispatches), no background reconnect
+     * loop is kept; when `true` (foreground cold tap), supervisory auto-reconnect continues after connect.
      */
-    suspend fun connectOnce(): Boolean {
+    suspend fun connectOnce(autoLoop: Boolean = false): Boolean {
         val handshakeReady = CompletableDeferred<Boolean>()
         val requestedEpoch = lifecycleEpoch.incrementAndGet()
         val job =
@@ -88,7 +89,11 @@ class TvRemoteSession(
                 if (closed.get() || lifecycleEpoch.get() != requestedEpoch) return false
                 val previousJob = detachAndCancelCurrentLocked()
                 backoff.reset()
-                launchSupervisorLocked(previousJob = previousJob, autoLoop = false, handshakeReady = handshakeReady)
+                launchSupervisorLocked(
+                    previousJob = previousJob,
+                    autoLoop = autoLoop && config.autoReconnect,
+                    handshakeReady = handshakeReady
+                )
             }
         return try {
             handshakeReady.await()
@@ -266,24 +271,39 @@ class TvRemoteSession(
         handshakeReady: CompletableDeferred<Boolean>?
     ) {
         var firstAttempt = true
-        while (currentCoroutineContext().isActive && !closed.get() && supervisorJob.get() === ownerJob) {
+        var keepRunning = true
+        while (keepRunning && isSupervisorActive(ownerJob)) {
             val attemptReady = if (firstAttempt) handshakeReady else null
             firstAttempt = false
             val outcome = runSingleConnection(ownerJob, attemptReady)
-            attemptReady?.complete(false)
-            if (shouldStopLoop(ownerJob, autoLoop, outcome)) {
-                if (!autoLoop && supervisorJob.get() === ownerJob && isTransientState(_state.value)) {
-                    _state.value = RemoteSessionState.Disconnected
+            val nextAttemptNumber = backoff.currentAttempt + 1
+            when {
+                shouldStopLoop(ownerJob, autoLoop, outcome) -> {
+                    if (!autoLoop && supervisorJob.get() === ownerJob && isTransientState(_state.value)) {
+                        _state.value = RemoteSessionState.Disconnected
+                    }
+                    attemptReady?.complete(false)
+                    keepRunning = false
                 }
-                break
+                config.maxReconnectAttempts > 0 && nextAttemptNumber >= config.maxReconnectAttempts -> {
+                    if (supervisorJob.get() === ownerJob) {
+                        _state.value = RemoteSessionState.StandbyOffline(attempts = nextAttemptNumber)
+                    }
+                    attemptReady?.complete(false)
+                    appendLog("Entered offline standby after $nextAttemptNumber attempts")
+                    keepRunning = false
+                }
+                else -> {
+                    attemptReady?.complete(false)
+                    val delayMs = backoff.nextDelayMs()
+                    val attempt = backoff.currentAttempt
+                    if (supervisorJob.get() === ownerJob) {
+                        _state.value = RemoteSessionState.Reconnecting(attempt = attempt, nextDelayMs = delayMs)
+                    }
+                    appendLog("Reconnecting in ${delayMs}ms (attempt $attempt)")
+                    delay(delayMs)
+                }
             }
-            val delayMs = backoff.nextDelayMs()
-            val attempt = backoff.currentAttempt
-            if (supervisorJob.get() === ownerJob) {
-                _state.value = RemoteSessionState.Reconnecting(attempt = attempt, nextDelayMs = delayMs)
-            }
-            appendLog("Reconnecting in ${delayMs}ms (attempt $attempt)")
-            delay(delayMs)
         }
     }
 
@@ -425,7 +445,11 @@ class TvRemoteSession(
 
     private suspend fun runWatchdogLoop(connection: ActiveConnection) {
         while (currentCoroutineContext().isActive && activeConnection.get() === connection) {
-            delay(config.watchdogPollIntervalMs)
+            val elapsedBeforeSleep = (clockMs() - connection.lastInboundMs.get()).coerceAtLeast(0L)
+            val sleepMs =
+                (config.watchdogTimeoutMs - elapsedBeforeSleep + 1L)
+                    .coerceAtLeast(config.watchdogPollIntervalMs)
+            delay(sleepMs)
             val elapsedMs = clockMs() - connection.lastInboundMs.get()
             if (elapsedMs > config.watchdogTimeoutMs) {
                 appendLog("Watchdog timeout (${elapsedMs}ms); closing stalled socket")
@@ -654,18 +678,8 @@ class TvRemoteSession(
         }
     }
 
-    private fun findPinMismatch(throwable: Throwable): CertificatePinMismatchException? {
-        var current: Throwable? = throwable
-        var depth = 0
-        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
-            if (current is CertificatePinMismatchException) {
-                return current
-            }
-            current = current.cause
-            depth++
-        }
-        return null
-    }
+    private suspend fun isSupervisorActive(ownerJob: Job): Boolean =
+        currentCoroutineContext().isActive && !closed.get() && supervisorJob.get() === ownerJob
 
     private fun desiredFeatureFlags(): Int {
         val base =
@@ -685,19 +699,6 @@ class TvRemoteSession(
         }
     }
 
-    private fun sanitizeIdentifier(raw: String): String =
-        raw.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(MAX_REASON_LENGTH).ifEmpty { "manual" }
-
-    private fun describeOuterField(message: RemoteProto.RemoteMessage): String =
-        OUTER_FIELD_CHECKS.firstOrNull { (_, predicate) -> predicate(message) }?.first ?: "unknown"
-
-    private fun KeyDirection.toProto(): RemoteProto.RemoteDirection =
-        when (this) {
-            KeyDirection.SHORT -> RemoteProto.RemoteDirection.SHORT
-            KeyDirection.START_LONG -> RemoteProto.RemoteDirection.START_LONG
-            KeyDirection.END_LONG -> RemoteProto.RemoteDirection.END_LONG
-        }
-
     private class ActiveConnection(
         val socket: SSLSocket,
         val input: InputStream,
@@ -712,28 +713,52 @@ class TvRemoteSession(
         STOP_PIN_MISMATCH,
         STOP_FATAL
     }
-
-    private companion object {
-        val OUTER_FIELD_CHECKS: List<Pair<String, (RemoteProto.RemoteMessage) -> Boolean>> =
-            listOf(
-                "remote_configure" to RemoteProto.RemoteMessage::hasRemoteConfigure,
-                "remote_set_active" to RemoteProto.RemoteMessage::hasRemoteSetActive,
-                "remote_error" to RemoteProto.RemoteMessage::hasRemoteError,
-                "remote_ping_request" to RemoteProto.RemoteMessage::hasRemotePingRequest,
-                "remote_ping_response" to RemoteProto.RemoteMessage::hasRemotePingResponse,
-                "remote_key_inject" to RemoteProto.RemoteMessage::hasRemoteKeyInject,
-                "remote_ime_key_inject" to RemoteProto.RemoteMessage::hasRemoteImeKeyInject,
-                "remote_ime_batch_edit" to RemoteProto.RemoteMessage::hasRemoteImeBatchEdit,
-                "remote_ime_show_request" to RemoteProto.RemoteMessage::hasRemoteImeShowRequest,
-                "remote_voice_begin" to RemoteProto.RemoteMessage::hasRemoteVoiceBegin,
-                "remote_voice_payload" to RemoteProto.RemoteMessage::hasRemoteVoicePayload,
-                "remote_voice_end" to RemoteProto.RemoteMessage::hasRemoteVoiceEnd,
-                "remote_start" to RemoteProto.RemoteMessage::hasRemoteStart,
-                "remote_set_volume_level" to RemoteProto.RemoteMessage::hasRemoteSetVolumeLevel,
-                "remote_adjust_volume_level" to RemoteProto.RemoteMessage::hasRemoteAdjustVolumeLevel,
-                "remote_set_preferred_audio_device" to RemoteProto.RemoteMessage::hasRemoteSetPreferredAudioDevice,
-                "remote_reset_preferred_audio_device" to RemoteProto.RemoteMessage::hasRemoteResetPreferredAudioDevice,
-                "remote_app_link_launch_request" to RemoteProto.RemoteMessage::hasRemoteAppLinkLaunchRequest
-            )
-    }
 }
+
+private fun findPinMismatch(throwable: Throwable): CertificatePinMismatchException? {
+    var current: Throwable? = throwable
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
+        if (current is CertificatePinMismatchException) {
+            return current
+        }
+        current = current.cause
+        depth++
+    }
+    return null
+}
+
+private fun sanitizeIdentifier(raw: String): String =
+    raw.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(MAX_REASON_LENGTH).ifEmpty { "manual" }
+
+private fun describeOuterField(message: RemoteProto.RemoteMessage): String =
+    OUTER_FIELD_CHECKS.firstOrNull { (_, predicate) -> predicate(message) }?.first ?: "unknown"
+
+private fun KeyDirection.toProto(): RemoteProto.RemoteDirection =
+    when (this) {
+        KeyDirection.SHORT -> RemoteProto.RemoteDirection.SHORT
+        KeyDirection.START_LONG -> RemoteProto.RemoteDirection.START_LONG
+        KeyDirection.END_LONG -> RemoteProto.RemoteDirection.END_LONG
+    }
+
+private val OUTER_FIELD_CHECKS: List<Pair<String, (RemoteProto.RemoteMessage) -> Boolean>> =
+    listOf(
+        "remote_configure" to RemoteProto.RemoteMessage::hasRemoteConfigure,
+        "remote_set_active" to RemoteProto.RemoteMessage::hasRemoteSetActive,
+        "remote_error" to RemoteProto.RemoteMessage::hasRemoteError,
+        "remote_ping_request" to RemoteProto.RemoteMessage::hasRemotePingRequest,
+        "remote_ping_response" to RemoteProto.RemoteMessage::hasRemotePingResponse,
+        "remote_key_inject" to RemoteProto.RemoteMessage::hasRemoteKeyInject,
+        "remote_ime_key_inject" to RemoteProto.RemoteMessage::hasRemoteImeKeyInject,
+        "remote_ime_batch_edit" to RemoteProto.RemoteMessage::hasRemoteImeBatchEdit,
+        "remote_ime_show_request" to RemoteProto.RemoteMessage::hasRemoteImeShowRequest,
+        "remote_voice_begin" to RemoteProto.RemoteMessage::hasRemoteVoiceBegin,
+        "remote_voice_payload" to RemoteProto.RemoteMessage::hasRemoteVoicePayload,
+        "remote_voice_end" to RemoteProto.RemoteMessage::hasRemoteVoiceEnd,
+        "remote_start" to RemoteProto.RemoteMessage::hasRemoteStart,
+        "remote_set_volume_level" to RemoteProto.RemoteMessage::hasRemoteSetVolumeLevel,
+        "remote_adjust_volume_level" to RemoteProto.RemoteMessage::hasRemoteAdjustVolumeLevel,
+        "remote_set_preferred_audio_device" to RemoteProto.RemoteMessage::hasRemoteSetPreferredAudioDevice,
+        "remote_reset_preferred_audio_device" to RemoteProto.RemoteMessage::hasRemoteResetPreferredAudioDevice,
+        "remote_app_link_launch_request" to RemoteProto.RemoteMessage::hasRemoteAppLinkLaunchRequest
+    )

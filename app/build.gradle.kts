@@ -20,6 +20,21 @@ val hasReleaseSigning =
         !releaseKeyPassword.isNullOrBlank() &&
         file(releaseKeystorePath).isFile
 
+val resolvedVersionCode =
+    System
+        .getenv("PULSETV_VERSION_CODE")
+        ?.toIntOrNull()
+        ?.coerceAtLeast(11000)
+        ?: 11000
+val resolvedGitSha =
+    System
+        .getenv("PULSETV_GIT_SHA")
+        ?.trim()
+        ?.lowercase()
+        ?.takeIf { Regex("^[0-9a-f]{7,40}$").matches(it) }
+        ?.take(7)
+        ?: "local"
+
 android {
     namespace = "com.pulsetv.app"
     compileSdk = 36
@@ -28,8 +43,9 @@ android {
         applicationId = "com.pulsetv.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = "1.1.0"
+        buildConfigField("String", "GIT_SHA", "\"$resolvedGitSha\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

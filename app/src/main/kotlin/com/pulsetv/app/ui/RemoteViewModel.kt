@@ -3,6 +3,7 @@ package com.pulsetv.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.pulsetv.app.BuildConfig
 import com.pulsetv.app.coordinator.AdbAction
 import com.pulsetv.app.coordinator.ExtraControlAction
 import com.pulsetv.app.coordinator.FoldSecondaryTab
@@ -12,6 +13,9 @@ import com.pulsetv.app.coordinator.RemoteCoordinatorPort
 import com.pulsetv.app.coordinator.RemoteTab
 import com.pulsetv.app.coordinator.ShortcutAction
 import com.pulsetv.app.coordinator.TvUiEvent
+import com.pulsetv.app.update.GithubReleaseUpdateChecker
+import com.pulsetv.app.update.ReleaseUpdateChecker
+import com.pulsetv.app.update.UpdateCheckUiState
 import com.pulsetv.core.data.DefaultAppShortcuts
 import com.pulsetv.core.data.ThemeMode
 import com.pulsetv.core.protocol.KeyDirection
@@ -42,7 +46,8 @@ private data class LocalUiChrome(
     val showAdbWarningDialog: Boolean = false,
     val rawKeycodeInput: String = "",
     val rawKeycodeError: String? = null,
-    val shortcutEditorError: String? = null
+    val shortcutEditorError: String? = null,
+    val updateCheckState: UpdateCheckUiState = UpdateCheckUiState.Idle
 )
 
 /**
@@ -52,7 +57,8 @@ private data class LocalUiChrome(
  */
 class RemoteViewModel(
     private val coordinator: RemoteCoordinatorPort,
-    private val onUnhandledError: (Throwable) -> Unit = {}
+    private val onUnhandledError: (Throwable) -> Unit = {},
+    private val updateChecker: ReleaseUpdateChecker = GithubReleaseUpdateChecker()
 ) : ViewModel() {
     private val actionExceptionHandler =
         CoroutineExceptionHandler { _, throwable ->
@@ -89,7 +95,8 @@ class RemoteViewModel(
                 showAdbWarningDialog = chrome.showAdbWarningDialog,
                 rawKeycodeInput = chrome.rawKeycodeInput,
                 rawKeycodeError = chrome.rawKeycodeError,
-                shortcutEditorError = chrome.shortcutEditorError
+                shortcutEditorError = chrome.shortcutEditorError,
+                updateCheckState = chrome.updateCheckState
             )
         }.stateIn(
             scope = viewModelScope,
@@ -126,6 +133,10 @@ class RemoteViewModel(
                     localChrome.value.touchpadOverride ?: coordinator.state.value.preferences.defaultTouchpadMode
                 localChrome.update { it.copy(touchpadOverride = !current) }
             }
+            is UiChromeAction.SetTouchpadMode ->
+                localChrome.update {
+                    it.copy(activeTab = RemoteTab.BASIC, touchpadOverride = action.enabled)
+                }
             is UiChromeAction.UpdateSearchQuery -> localChrome.update { it.copy(advancedSearchQuery = action.query) }
             is UiChromeAction.SetKeyboardSheetVisible ->
                 localChrome.update { it.copy(showKeyboardSheet = action.visible) }
@@ -283,6 +294,19 @@ class RemoteViewModel(
         }
     }
 
+    /** Checks the official GitHub Releases endpoint for a newer signed APK build. */
+    fun checkForUpdates(
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        installedGitSha: String = BuildConfig.GIT_SHA
+    ) {
+        if (localChrome.value.updateCheckState is UpdateCheckUiState.Checking) return
+        localChrome.update { it.copy(updateCheckState = UpdateCheckUiState.Checking) }
+        launchAction {
+            val nextState = updateChecker.checkLatest(installedVersionName, installedGitSha)
+            localChrome.update { it.copy(updateCheckState = nextState) }
+        }
+    }
+
     private fun launchAction(block: suspend CoroutineScope.() -> Unit) {
         viewModelScope.launch(actionExceptionHandler, block = block)
     }
@@ -328,6 +352,10 @@ sealed interface UiChromeAction {
     ) : UiChromeAction
 
     data object ToggleTouchpad : UiChromeAction
+
+    data class SetTouchpadMode(
+        val enabled: Boolean
+    ) : UiChromeAction
 
     data class UpdateSearchQuery(
         val query: String

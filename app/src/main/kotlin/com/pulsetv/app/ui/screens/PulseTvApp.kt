@@ -475,7 +475,9 @@ private fun PulseTvModals(
             onDismiss = { viewModel.onChromeAction(UiChromeAction.SetSettingsSheetVisible(false)) },
             onPreferenceAction = viewModel::updatePreference,
             onSaveProfileNetwork = viewModel::updateProfileNetwork,
-            onRenameActiveTv = { name -> viewModel.performExtraAction(ExtraControlAction.RenameActiveTv(name)) }
+            onRenameActiveTv = { name -> viewModel.performExtraAction(ExtraControlAction.RenameActiveTv(name)) },
+            onCheckForUpdates = { viewModel.checkForUpdates() },
+            onExtraAction = viewModel::performExtraAction
         )
     }
     if (uiState.showAdbWarningDialog) {

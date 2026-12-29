@@ -231,6 +231,41 @@ class PreferencesRepository(
             true
         }
 
+    /** Restores user preferences, validated custom shortcuts, and pinned shortcut IDs from a portable backup. */
+    suspend fun restoreFromBackup(
+        restoredPreferences: UserPreferences,
+        restoredCustomShortcuts: List<AppShortcut>,
+        restoredPinnedIds: List<String>
+    ) {
+        setThemeMode(restoredPreferences.themeMode)
+        setHardwareVolumeIntercept(restoredPreferences.hardwareVolumeIntercept)
+        setDefaultTouchpadMode(restoredPreferences.defaultTouchpadMode)
+        setWidgetOpacityPercent(restoredPreferences.widgetOpacityPercent)
+        setAllowVpnCustomRoute(restoredPreferences.allowVpnCustomRoute)
+        setEnableImeSync(restoredPreferences.enableImeSync)
+        setEnableAdbControls(restoredPreferences.enableAdbControls && restoredPreferences.adbWarningAccepted)
+        setAdbWarningAccepted(restoredPreferences.adbWarningAccepted)
+        setKeepScreenOn(restoredPreferences.keepScreenOn)
+        setHapticFeedbackEnabled(restoredPreferences.hapticFeedbackEnabled)
+        setFoldRemoteOnRight(restoredPreferences.foldRemoteOnRight)
+        setAutoOpenKeyboardOnTvInput(restoredPreferences.autoOpenKeyboardOnTvInput)
+        shortcutMutex.withLock {
+            val sanitizedCustom =
+                restoredCustomShortcuts
+                    .filter { it.label.isNotBlank() && DefaultAppShortcuts.isValidAppLinkUri(it.uri) }
+                    .map { it.copy(isBuiltIn = false) }
+                    .distinctBy { it.id }
+            saveShortcutsLocked(sanitizedCustom)
+            val cleanPins =
+                restoredPinnedIds
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(MAX_PINNED_SHORTCUTS)
+            store.put(StorageKeys.PINNED_SHORTCUT_IDS, json.encodeToString(stringListSerializer, cleanPins))
+        }
+    }
+
     private suspend fun saveShortcutsLocked(shortcuts: List<AppShortcut>) {
         val encoded = json.encodeToString(shortcutsSerializer, shortcuts)
         store.put(StorageKeys.CUSTOM_APP_SHORTCUTS, encoded)

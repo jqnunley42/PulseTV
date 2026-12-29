@@ -173,6 +173,19 @@ sealed interface ExtraControlAction {
     data class RunRoutine(
         val routine: QuickRoutine
     ) : ExtraControlAction
+
+    /** Encrypts and exports all paired TVs, client X.509 identity, shortcuts, and settings. */
+    class ExportPairingBackup(
+        val passphrase: CharArray,
+        val onResult: (Result<ByteArray>) -> Unit
+    ) : ExtraControlAction
+
+    /** Decrypts and restores a `.pulsetv` backup archive without requiring TV re-pairing. */
+    class ImportPairingBackup(
+        val archiveBytes: ByteArray,
+        val passphrase: CharArray,
+        val onResult: (Result<Int>) -> Unit = {}
+    ) : ExtraControlAction
 }
 
 /** Typed updates for non-sensitive user preferences. */

@@ -50,7 +50,7 @@ class PulseTvApplication : Application() {
         dataContainer = PulseTvDataContainer.create(this)
         wifiTransportMonitor = WifiTransportMonitor(this, appScope)
         discoveryManager = TvDiscoveryManager(this)
-        wolSender = WakeOnLanSender()
+        wolSender = WakeOnLanSender(socketBinder = wifiTransportMonitor::bindDatagramSocket)
         smartWakeCoordinator =
             SmartWakeCoordinator(
                 wolSender = wolSender,

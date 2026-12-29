@@ -1,5 +1,6 @@
 package com.pulsetv.app.ui.screens
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,11 +28,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pulsetv.app.coordinator.QuickRoutine
 import com.pulsetv.app.ui.AdvancedControlCatalog
 import com.pulsetv.app.ui.RemoteUiState
+import com.pulsetv.app.ui.components.LocalHapticsEnabled
+import com.pulsetv.app.ui.components.performPulseHaptic
 import com.pulsetv.core.protocol.KeyDirection
 import com.pulsetv.core.protocol.TvKeyCodes
 
@@ -169,13 +173,19 @@ fun SmartRoutinesSection(
     onRunRoutine: (QuickRoutine) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val trigger: (QuickRoutine) -> Unit = { routine ->
+        view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+        onRunRoutine(routine)
+    }
     AdvancedSectionCard(title = "Smart Routines", modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilledTonalButton(
-                onClick = { onRunRoutine(QuickRoutine.PAUSE_AND_MUTE) },
+                onClick = { trigger(QuickRoutine.PAUSE_AND_MUTE) },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
@@ -188,7 +198,7 @@ fun SmartRoutinesSection(
                 )
             }
             FilledTonalButton(
-                onClick = { onRunRoutine(QuickRoutine.UNMUTE_AND_PLAY) },
+                onClick = { trigger(QuickRoutine.UNMUTE_AND_PLAY) },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
@@ -201,7 +211,7 @@ fun SmartRoutinesSection(
                 )
             }
             OutlinedButton(
-                onClick = { onRunRoutine(QuickRoutine.SKIP_INTRO_30S) },
+                onClick = { trigger(QuickRoutine.SKIP_INTRO_30S) },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
@@ -224,6 +234,12 @@ fun FoldQuickControlsCard(
     onSendKey: (Int, KeyDirection) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val hapticSend: (Int) -> Unit = { code ->
+        view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+        onSendKey(code, KeyDirection.SHORT)
+    }
     val quickTclKeys =
         listOf(
             "TCL Gear" to TvKeyCodes.NOTIFICATION_TCL_GEAR,
@@ -241,7 +257,7 @@ fun FoldQuickControlsCard(
         ) {
             AdvancedControlCatalog.directInputs.forEach { spec ->
                 FilledTonalButton(
-                    onClick = { onSendKey(spec.keyCode, KeyDirection.SHORT) },
+                    onClick = { hapticSend(spec.keyCode) },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 44.dp)
                 ) {
@@ -255,7 +271,7 @@ fun FoldQuickControlsCard(
         ) {
             quickTclKeys.forEach { (label, code) ->
                 OutlinedButton(
-                    onClick = { onSendKey(code, KeyDirection.SHORT) },
+                    onClick = { hapticSend(code) },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 44.dp)
                 ) {

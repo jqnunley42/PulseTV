@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.pulsetv.app.coordinator.ExtraControlAction
 import com.pulsetv.app.coordinator.PreferenceAction
 import com.pulsetv.app.ui.RemoteUiState
 import com.pulsetv.app.ui.theme.PulseTvColors
@@ -43,7 +44,8 @@ import kotlin.math.roundToInt
 
 /**
  * Settings bottom sheet managing theme mode, volume intercept, touchpad default, widget opacity,
- * VPN routing, IME sync, static IP/MAC overrides, and strictly opt-in ADB security warning gate.
+ * VPN routing, IME sync, static IP/MAC overrides, in-app update checks, encrypted pairing backup/restore,
+ * and strictly opt-in ADB security warning gate.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,7 +54,9 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onPreferenceAction: (PreferenceAction) -> Unit,
     onSaveProfileNetwork: (staticIp: String?, macAddress: String?) -> Unit,
-    onRenameActiveTv: (String) -> Unit = {}
+    onRenameActiveTv: (String) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onExtraAction: (ExtraControlAction) -> Unit = {}
 ) {
     val prefs = uiState.preferences
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -89,6 +93,13 @@ fun SettingsSheet(
                     }
                 )
             }
+            HorizontalDivider()
+            PairingBackupSection(onExtraAction = onExtraAction)
+            HorizontalDivider()
+            AppUpdatesSection(
+                updateState = uiState.updateCheckState,
+                onCheckForUpdates = onCheckForUpdates
+            )
             HorizontalDivider()
             PreferenceToggleRow(
                 title = "Enable Advanced ADB Controls",

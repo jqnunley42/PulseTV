@@ -5,6 +5,7 @@ import com.pulsetv.app.coordinator.DiscoveryUiState
 import com.pulsetv.app.coordinator.FoldSecondaryTab
 import com.pulsetv.app.coordinator.PairingUiState
 import com.pulsetv.app.coordinator.RemoteTab
+import com.pulsetv.app.update.UpdateCheckUiState
 import com.pulsetv.core.data.AppShortcut
 import com.pulsetv.core.data.PairedTvProfile
 import com.pulsetv.core.data.UserPreferences
@@ -51,7 +52,8 @@ data class RemoteUiState(
     val showAdbWarningDialog: Boolean = false,
     val rawKeycodeInput: String = "",
     val rawKeycodeError: String? = null,
-    val shortcutEditorError: String? = null
+    val shortcutEditorError: String? = null,
+    val updateCheckState: UpdateCheckUiState = UpdateCheckUiState.Idle
 ) {
     /** `true` when device is cellular-only and user has not opted into VPN/custom routing. */
     val showCellularBanner: Boolean
@@ -87,6 +89,7 @@ data class RemoteUiState(
                 sessionState is RemoteSessionState.Connecting -> "Connecting…"
                 sessionState is RemoteSessionState.Handshaking -> "Securing…"
                 sessionState is RemoteSessionState.Reconnecting -> "Reconnecting…"
+                sessionState is RemoteSessionState.StandbyOffline -> "Standby · tap to wake"
                 sessionState is RemoteSessionState.Failed -> "Connection failed"
                 else -> "Standby"
             }

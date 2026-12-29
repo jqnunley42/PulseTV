@@ -1,5 +1,6 @@
 package com.pulsetv.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
@@ -16,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pulsetv.app.ui.RemoteViewModel
+import com.pulsetv.app.ui.UiChromeAction
 import com.pulsetv.app.ui.screens.PulseTvApp
 import com.pulsetv.app.ui.theme.PulseTvTheme
 import com.pulsetv.app.ui.theme.isPulseTvDarkTheme
@@ -26,7 +28,7 @@ import com.pulsetv.core.protocol.TvKeyCodes
 
 /**
  * Main host activity enabling edge-to-edge theming, adaptive foldable sizing, coordinator lifecycle
- * hooks, optional keep-screen-on, and hardware Volume Up/Down button interception with clean hold teardown.
+ * hooks, static launcher shortcuts, optional keep-screen-on, and hardware Volume button interception.
  */
 class MainActivity : ComponentActivity() {
     private val viewModel: RemoteViewModel by viewModels {
@@ -38,6 +40,9 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            handleLauncherShortcutIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -67,6 +72,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLauncherShortcutIntent(intent)
     }
 
     override fun onStart() {
@@ -135,6 +146,14 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    private fun handleLauncherShortcutIntent(incoming: Intent?) {
+        when (incoming?.action) {
+            ACTION_SHORTCUT_POWER -> viewModel.triggerSmartPower()
+            ACTION_SHORTCUT_TOUCHPAD -> viewModel.onChromeAction(UiChromeAction.SetTouchpadMode(true))
+            ACTION_SHORTCUT_KEYBOARD -> viewModel.onChromeAction(UiChromeAction.SetKeyboardSheetVisible(true))
+        }
+    }
+
     private fun shouldInterceptVolumeKey(): Boolean {
         val state =
             PulseTvApplication
@@ -145,7 +164,8 @@ class MainActivity : ComponentActivity() {
         val activeSession =
             state.sessionState == RemoteSessionState.Ready ||
                 state.sessionState is RemoteSessionState.Connecting ||
-                state.sessionState is RemoteSessionState.Handshaking
+                state.sessionState is RemoteSessionState.Handshaking ||
+                state.sessionState is RemoteSessionState.StandbyOffline
         val onCellularBlocked =
             state.networkRoute is NetworkRouteState.CellularOnly &&
                 !state.preferences.allowVpnCustomRoute
@@ -167,4 +187,10 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_VOLUME_DOWN -> TvKeyCodes.VOLUME_DOWN
             else -> null
         }
+
+    companion object {
+        const val ACTION_SHORTCUT_POWER: String = "com.pulsetv.app.action.SHORTCUT_POWER"
+        const val ACTION_SHORTCUT_TOUCHPAD: String = "com.pulsetv.app.action.SHORTCUT_TOUCHPAD"
+        const val ACTION_SHORTCUT_KEYBOARD: String = "com.pulsetv.app.action.SHORTCUT_KEYBOARD"
+    }
 }

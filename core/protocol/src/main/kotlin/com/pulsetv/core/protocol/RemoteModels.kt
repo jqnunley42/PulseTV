@@ -72,6 +72,14 @@ sealed interface RemoteSessionState {
         val nextDelayMs: Long
     ) : RemoteSessionState
 
+    /**
+     * Auto-reconnect paused after [attempts] consecutive offline failures to preserve battery and
+     * allow 1 Hz LTPO display idle; wakes immediately on any user control tap or Wi-Fi change.
+     */
+    data class StandbyOffline(
+        val attempts: Int
+    ) : RemoteSessionState
+
     /** Server certificate failed TOFU pin verification; auto-reconnect is permanently halted. */
     data class PinMismatch(
         val expectedCertHex: String,
@@ -171,6 +179,9 @@ object TvKeyCodes {
 /** Default TCP port for Android TV Remote Protocol v2 control sessions. */
 const val DEFAULT_REMOTE_PORT: Int = 6466
 
+/** Default cap on consecutive offline reconnect attempts before entering [RemoteSessionState.StandbyOffline]. */
+const val DEFAULT_MAX_RECONNECT_ATTEMPTS: Int = 8
+
 /** Configuration for [TvRemoteSession]. */
 data class RemoteSessionConfig(
     val host: String,
@@ -179,11 +190,12 @@ data class RemoteSessionConfig(
     val expectedServerPin: ServerCertificatePin,
     val enableIme: Boolean = true,
     val connectTimeoutMs: Int = 4_000,
-    val socketReadTimeoutMs: Int = 6_000,
+    val socketReadTimeoutMs: Int = 15_000,
     val watchdogTimeoutMs: Long = 16_000L,
     val watchdogPollIntervalMs: Long = 2_000L,
+    val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECT_ATTEMPTS,
     val packageName: String = "com.pulsetv.app",
-    val appVersion: String = "1.0.0",
+    val appVersion: String = "1.1.0",
     val deviceModel: String = "PulseTV",
     val deviceVendor: String = "Google",
     val autoReconnect: Boolean = true
@@ -195,5 +207,6 @@ data class RemoteSessionConfig(
         require(socketReadTimeoutMs > 0) { "socketReadTimeoutMs must be positive" }
         require(watchdogTimeoutMs > 0L) { "watchdogTimeoutMs must be positive" }
         require(watchdogPollIntervalMs > 0L) { "watchdogPollIntervalMs must be positive" }
+        require(maxReconnectAttempts >= 0) { "maxReconnectAttempts must be non-negative" }
     }
 }

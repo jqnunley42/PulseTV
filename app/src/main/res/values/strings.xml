@@ -25,4 +25,10 @@
   <string name="widget_cd_input">Switch input</string>
   <string name="widget_cd_open_app">Open PulseTV</string>
   <string name="widget_cd_wifi_needed">Wi-Fi connection required</string>
+  <string name="shortcut_power_short">TV Power</string>
+  <string name="shortcut_power_long">Toggle TV Power</string>
+  <string name="shortcut_touchpad_short">Touchpad</string>
+  <string name="shortcut_touchpad_long">Open Touchpad Remote</string>
+  <string name="shortcut_keyboard_short">TV Keyboard</string>
+  <string name="shortcut_keyboard_long">Send Text to TV</string>
 </resources>

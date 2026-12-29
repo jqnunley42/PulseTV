@@ -28,6 +28,8 @@ object PulseTvWidgetSynchronizer : WidgetStateSynchronizer {
     private val pushMutex = Mutex()
     private val appContextRef = AtomicReference<Context?>(null)
     private val widget = PulseTvGlanceWidget()
+    private var lastPushedEncoded: String? = null
+    private var lastWidgetCount: Int = -1
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -40,18 +42,33 @@ object PulseTvWidgetSynchronizer : WidgetStateSynchronizer {
         application.setWidgetSynchronizer(this)
     }
 
-    /** Registers lazily and pushes the coordinator's latest snapshot to all active widgets. */
+    /** Registers lazily and forces a push of the coordinator's latest snapshot to all active widgets. */
     suspend fun refreshAll(context: Context) {
         val app = PulseTvApplication.from(context)
         register(app)
-        pushSnapshot(app.coordinator.currentWidgetSnapshot())
+        pushSnapshotInternal(app.coordinator.currentWidgetSnapshot(), force = true)
     }
 
     override suspend fun pushSnapshot(snapshot: WidgetSnapshot) {
+        pushSnapshotInternal(snapshot, force = false)
+    }
+
+    private suspend fun pushSnapshotInternal(
+        snapshot: WidgetSnapshot,
+        force: Boolean
+    ) {
         val context = appContextRef.get() ?: return
         val encoded = json.encodeToString(WidgetSnapshot.serializer(), snapshot)
         pushMutex.withLock {
             val glanceIds = GlanceAppWidgetManager(context).getGlanceIds(PulseTvGlanceWidget::class.java)
+            if (glanceIds.isEmpty()) {
+                lastPushedEncoded = encoded
+                lastWidgetCount = 0
+                return
+            }
+            if (!force && encoded == lastPushedEncoded && glanceIds.size == lastWidgetCount) {
+                return
+            }
             for (glanceId in glanceIds) {
                 try {
                     updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
@@ -64,6 +81,8 @@ object PulseTvWidgetSynchronizer : WidgetStateSynchronizer {
                     Log.w(TAG, "Skipped removed widget instance (${error::class.simpleName})")
                 }
             }
+            lastPushedEncoded = encoded
+            lastWidgetCount = glanceIds.size
         }
     }
 

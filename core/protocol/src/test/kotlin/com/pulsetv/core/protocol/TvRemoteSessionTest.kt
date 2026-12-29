@@ -533,6 +533,41 @@ class TvRemoteSessionTest {
             autoReconnect = autoReconnect
         )
 
+    @Test
+    fun entersStandbyOfflineAfterMaxReconnectAttemptsAndWakesOnStart() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val closedPort = java.net.ServerSocket(0).use { it.localPort }
+            val config = testConfig(port = closedPort, autoReconnect = true).copy(maxReconnectAttempts = 3)
+            val session =
+                TvRemoteSession(
+                    config = config,
+                    scope = scope,
+                    backoff = ReconnectBackoff(baseDelayMs = 20L, maxDelayMs = 40L, randomFraction = { 0.0 })
+                )
+            session.use {
+                it.start()
+                awaitCondition { it.state.value is RemoteSessionState.StandbyOffline }
+                val standby = it.state.value as RemoteSessionState.StandbyOffline
+                assertEquals(3, standby.attempts)
+
+                // Now spin up real server and wake via connectOnce(autoLoop = true)
+                FakeAndroidTvServer(serverIdentity = serverIdentity).use { server ->
+                    val livePort = server.startRemoteServer()
+                    val liveSession =
+                        TvRemoteSession(
+                            config = testConfig(port = livePort, autoReconnect = true).copy(maxReconnectAttempts = 3),
+                            scope = scope
+                        )
+                    liveSession.use { live ->
+                        assertTrue(live.connectOnce(autoLoop = true))
+                        assertEquals(RemoteSessionState.Ready, live.state.value)
+                    }
+                }
+            }
+            scope.cancel()
+        }
+
     private suspend fun awaitCondition(
         timeoutMs: Long = 5_000L,
         predicate: () -> Boolean

@@ -118,3 +118,19 @@ After Hotfix #1 resolved pairing on the Pixel 11 Pro Fold, tapping any remote co
   3. `RemoteViewModel.kt` & `PulseTvWidgetActionCallback.kt`: Added a `CoroutineExceptionHandler` for UI action launches and wrapped Glance `onAction` in `withContext(Dispatchers.IO)` with sanitized exception handling.
 - **Updated Verification:** `105/105` unit tests passing (including `TvRemoteSessionTest.executesAllOutboundWritesAndDisconnectOffMainCallerThread`), `ktlintCheck` PASS, `detekt` PASS, `lintDebug` 0 errors, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` DEX occurrences `0`, `Log.v/d/i` call sites `0`.
 
+---
+
+## 8. v1.1.0 Staff-Engineer Audit Addendum (Updates, Battery, Compact D-Pad Widget & Hardening)
+
+- **Security & Supply-Chain Verification (`v1.1.0`):**
+  1. **Persistent Release Signing:** Configured 4096-bit RSA PKCS#12 release signing secrets directly in GitHub Actions Secrets (`SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) with zero keystore material in git history and monotonic `versionCode = 11000 + GITHUB_RUN_NUMBER`.
+  2. **Zero-Permission 1-Tap Update Checker:** `GithubReleaseUpdateChecker` pins download URLs strictly to `https://github.com/jqnunley42/PulseTV/releases/download/`, caps HTTPS responses at 128 KiB, parses `SHA256SUMS.txt`, and hands off via `Intent.ACTION_VIEW` without adding `REQUEST_INSTALL_PACKAGES`.
+  3. **Passphrase-Encrypted `.pulsetv` Portable Backup:** `PortableBackupCodec` uses `PBKDF2WithHmacSHA256` (`210,000` iterations) + `AES-256-GCM` with authenticated header (`PULSETV1` + salt + IV as AAD), caps archive size at `512 KiB`, validates X.509/PKCS#8 keys and 64-hex TOFU pins before writing, zeroes `CharArray` passphrases and derived AES keys in `finally`, and keeps `android:allowBackup="false"` and 4-permission manifest intact via Android SAF.
+  4. **TOFU-Verified DHCP Drift Recovery:** `DhcpDriftRecoveryHelper` never trusts unverified mDNS records; candidate IPs must pass constant-time `TofuPinnedTrustManager` verification before updating `cachedIp`.
+  5. **Node 24 Action Pinning:** Refreshed all 6 GitHub Actions in `.github/workflows/build-apk.yml` to live-verified Node 24 40-character commit SHAs (`actions/checkout@3d3c42e5...`, `actions/setup-java@d1374f8a...`, `gradle/actions/setup-gradle@e8fca55a...`, `actions/upload-artifact@cf430e03...`, `actions/download-artifact@9000827c...`, `softprops/action-gh-release@4b16ca36...`).
+- **Two Concurrency/State Bugs Caught & Fixed During v1.1 Audit:**
+  1. **`TvRemoteSession.runSupervisorLoop` `connectOnce()` race:** `attemptReady.complete(false)` previously ran before resetting transient state to `Disconnected`/`StandbyOffline`; moved `attemptReady.complete(false)` strictly after `_state.value` assignment (verified by `TvRemoteSessionTest`).
+  2. **`WifiTransportMonitor` post-suspend stale network state:** `seedInitialNetworkState()` previously returned early when `cm.activeNetwork == null` without clearing pre-suspend `wifiNetworks` or updating `_routeState`, and `NetworkCallback`s lacked a `!isMonitoring` race guard; hardened both paths cleanly.
+- **Final v1.1.0 Verification:** `124/124` unit tests passing (`:app` 25, `:core:adb` 25, `:core:data` 18, `:core:network` 16, `:core:protocol` 40; `0` failed, `0` skipped), `ktlintCheck` PASS, `detekt` PASS (`maxIssues: 0`), `lintDebug` `0` errors across all modules, release APK `versionCode=11000` `versionName=1.1.0`, `zipalign -c -P 16 4` OK, `BC_PROVIDER_REFS=0`, `LOG_VDI_CALLS=0`, all 9 critical R8 classes & serializers retained.
+
+

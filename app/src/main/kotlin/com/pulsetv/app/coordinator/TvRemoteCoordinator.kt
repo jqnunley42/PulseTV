@@ -14,6 +14,7 @@ import com.pulsetv.core.network.WifiTransportMonitor
 import com.pulsetv.core.network.isLocalNetworkPermissionError
 import com.pulsetv.core.protocol.DEFAULT_REMOTE_PORT
 import com.pulsetv.core.protocol.KeyDirection
+import com.pulsetv.core.protocol.RemoteSessionState
 import com.pulsetv.core.protocol.TvKeyCodes
 import com.pulsetv.core.protocol.TvRemoteSession
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -42,8 +44,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Application-scoped singleton coordinator owning the warm Remote v2 socket pool, interactive Pairing v2,
  * Wi-Fi roaming teardown, 2-step Smart Wake-on-LAN, Glance widget bridge, and opt-in ADB controls.
  *
- * Uses NO foreground service. While backgrounded, warm sockets remain alive only for
- * [IDLE_DISCONNECT_TIMEOUT_MS] after the last UI close or widget command.
+ * Uses NO foreground service. While backgrounded, warm sockets remain alive only for tiered idle windows
+ * (`90s` UI minimize, `25s` widget burst, `2s` widget power-off) before suspending background callbacks.
  */
 class TvRemoteCoordinator(
     private val dataContainer: PulseTvDataContainer,
@@ -76,12 +78,22 @@ class TvRemoteCoordinator(
 
     private val widgetSynchronizerRef = AtomicReference<WidgetStateSynchronizer?>(null)
     private val uiObserverCount = AtomicInteger(0)
+    private val heldLongPressKeys: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     private val identityProvider =
         ClientIdentityProvider(
             repository = dataContainer.identityVaultRepository,
             vaultHealthProvider = { dataContainer.vault.healthState.value },
             onFingerprintChanged = { fp -> _state.update { it.copy(clientCertFingerprintHex = fp) } }
+        )
+
+    private val dhcpDriftRecovery =
+        DhcpDriftRecoveryHelper.create(
+            discoveryManager = discoveryManager,
+            socketFactoryProvider = {
+                wifiTransportMonitor.selectSocketFactory(_state.value.preferences.allowVpnCustomRoute)
+            },
+            ioDispatcher = ioDispatcher
         )
 
     private val sessionPool =
@@ -92,9 +104,14 @@ class TvRemoteCoordinator(
             enableImeProvider = { _state.value.preferences.enableImeSync },
             clientIdentityProvider = identityProvider::getOrCreate,
             isUiBackgrounded = { uiObserverCount.get() == 0 },
-            onSessionState = { next -> _state.update { it.copy(sessionState = next) } },
+            onSessionState = ::handleSessionStateChanged,
             onTelemetry = { telemetry -> _state.update { it.copy(telemetry = telemetry) } },
-            onIdleDisconnected = { pushCurrentWidgetSnapshot() }
+            onIdleDisconnected = {
+                pushCurrentWidgetSnapshot()
+                if (uiObserverCount.get() == 0) {
+                    wifiTransportMonitor.suspendMonitoring()
+                }
+            }
         )
 
     private val discoveryController =
@@ -127,14 +144,24 @@ class TvRemoteCoordinator(
             ioDispatcher = ioDispatcher
         )
 
+    private val backupCoordinator =
+        PortableBackupCoordinator(
+            dataContainer = dataContainer,
+            identityProvider = identityProvider,
+            ioDispatcher = ioDispatcher
+        )
+
     private val extraControlsController =
         ExtraControlsController(
             profileRepository = dataContainer.tvProfileRepository,
             scope = scope,
             ioDispatcher = ioDispatcher,
+            backupCoordinator = backupCoordinator,
             host =
                 object : ExtraControlsHost {
                     override fun currentState(): CoordinatorState = _state.value
+
+                    override fun isUiActive(): Boolean = uiObserverCount.get() > 0
 
                     override suspend fun onActiveProfileChanged(selected: PairedTvProfile) {
                         adb.resetAndClose()
@@ -190,12 +217,14 @@ class TvRemoteCoordinator(
 
     fun onUiStarted() {
         if (uiObserverCount.incrementAndGet() == 1) {
+            wifiTransportMonitor.resumeMonitoring()
             sessionPool.cancelIdleTimer()
             scope.launch { ensureSessionStartedIfEligible() }
         }
     }
 
     fun onUiStopped() {
+        heldLongPressKeys.clear()
         val remaining = uiObserverCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
         if (remaining == 0) sessionPool.scheduleIdleDisconnect(IDLE_DISCONNECT_TIMEOUT_MS)
     }
@@ -211,16 +240,20 @@ class TvRemoteCoordinator(
 
     suspend fun dispatchWidgetPower(): Boolean =
         withContext(ioDispatcher) {
+            wifiTransportMonitor.resumeMonitoring()
             val profile = resolveProfileForWidgetDispatch() ?: return@withContext false
             if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
                 pushCurrentWidgetSnapshot(forceWifiNeeded = true)
                 return@withContext false
             }
+            val wasAwake = _state.value.telemetry.isAwake == true
             val target = sessionPool.readySession() ?: sessionPool.connectFast(profile, WIDGET_FAST_CONNECT_TIMEOUT_MS)
             when {
                 target != null -> {
                     val sent = target.sendKey(TvKeyCodes.POWER, KeyDirection.SHORT)
-                    afterWidgetDispatch()
+                    val timeoutMs =
+                        if (wasAwake) WIDGET_POWER_OFF_IDLE_TIMEOUT_MS else WIDGET_IDLE_DISCONNECT_TIMEOUT_MS
+                    afterWidgetDispatch(timeoutMs)
                     sent
                 }
                 !profile.macAddress.isNullOrBlank() -> runSmartWakeAndPower(profile)
@@ -249,16 +282,35 @@ class TvRemoteCoordinator(
                 emitMessage("Keycode must be between ${TvKeyCodes.MIN_KEY_CODE} and ${TvKeyCodes.MAX_KEY_CODE}.")
                 return@withContext false
             }
+            when (direction) {
+                KeyDirection.START_LONG -> heldLongPressKeys.add(keyCode)
+                KeyDirection.END_LONG -> heldLongPressKeys.remove(keyCode)
+                KeyDirection.SHORT -> Unit
+            }
             val ready = sessionPool.readySession()
             if (ready != null) {
                 ready.sendKey(keyCode, direction)
             } else {
-                direction == KeyDirection.SHORT && dispatchWidgetKey(keyCode)
+                when (direction) {
+                    KeyDirection.SHORT -> dispatchWidgetKey(keyCode)
+                    KeyDirection.START_LONG ->
+                        dispatchWidgetCommand { session ->
+                            val effectiveDir =
+                                if (heldLongPressKeys.contains(keyCode)) {
+                                    KeyDirection.START_LONG
+                                } else {
+                                    KeyDirection.SHORT
+                                }
+                            session.sendKey(keyCode, effectiveDir)
+                        }
+                    KeyDirection.END_LONG -> false
+                }
             }
         }
 
     override suspend fun triggerSmartPower(): Boolean =
         withContext(ioDispatcher) {
+            wifiTransportMonitor.resumeMonitoring()
             val profile = _state.value.profile
             when {
                 profile == null -> {
@@ -301,15 +353,20 @@ class TvRemoteCoordinator(
         withContext(ioDispatcher) {
             if (text.isEmpty()) return@withContext false
             val ready = sessionPool.readySession()
-            if (ready == null) {
-                emitMessage("Connect to TV before sending text.")
-                return@withContext false
+            if (ready != null) {
+                ready.sendText(text)
+            } else {
+                val sent = dispatchWidgetCommand { session -> session.sendText(text) }
+                if (!sent) {
+                    emitMessage("Connect to TV before sending text.")
+                }
+                sent
             }
-            ready.sendText(text)
         }
 
     override suspend fun sendWolPacket(): Boolean =
         withContext(ioDispatcher) {
+            wifiTransportMonitor.resumeMonitoring()
             val mac =
                 _state.value.profile
                     ?.macAddress
@@ -335,6 +392,7 @@ class TvRemoteCoordinator(
         }
 
     override fun startDiscovery(explicitSubnetScan: Boolean) {
+        wifiTransportMonitor.resumeMonitoring()
         discoveryController.start(explicitSubnetScan)
     }
 
@@ -380,52 +438,19 @@ class TvRemoteCoordinator(
 
     override suspend fun updatePreference(action: PreferenceAction) =
         withContext(ioDispatcher) {
-            val repo = dataContainer.preferencesRepository
-            when (action) {
-                is PreferenceAction.SetThemeMode -> repo.setThemeMode(action.mode)
-                is PreferenceAction.SetHardwareVolumeIntercept -> repo.setHardwareVolumeIntercept(action.enabled)
-                is PreferenceAction.SetDefaultTouchpadMode -> repo.setDefaultTouchpadMode(action.enabled)
-                is PreferenceAction.SetWidgetOpacity -> repo.setWidgetOpacityPercent(action.percent)
-                is PreferenceAction.SetAllowVpnCustomRoute -> {
-                    repo.setAllowVpnCustomRoute(action.enabled)
-                    if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
-                }
-                is PreferenceAction.SetEnableImeSync -> {
-                    repo.setEnableImeSync(action.enabled)
+            when (PreferenceActionHandler.applyPreferenceAction(dataContainer.preferencesRepository, action)) {
+                PreferenceSideEffect.ENSURE_SESSION -> if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible()
+                PreferenceSideEffect.RECREATE_SESSION ->
                     if (uiObserverCount.get() > 0) ensureSessionStartedIfEligible(forceRecreate = true)
-                }
-                is PreferenceAction.SetEnableAdbControls -> {
-                    repo.setEnableAdbControls(action.enabled)
-                    if (!action.enabled) adb.resetAndClose()
-                }
-                is PreferenceAction.AcceptAdbWarningAndEnable -> {
-                    repo.setAdbWarningAccepted(action.accepted)
-                    repo.setEnableAdbControls(action.accepted)
-                    if (!action.accepted) adb.resetAndClose()
-                }
-                is PreferenceAction.SetKeepScreenOn -> repo.setKeepScreenOn(action.enabled)
-                is PreferenceAction.SetHapticFeedback -> repo.setHapticFeedbackEnabled(action.enabled)
-                is PreferenceAction.SetFoldRemoteOnRight -> repo.setFoldRemoteOnRight(action.enabled)
-                is PreferenceAction.SetAutoOpenKeyboard -> repo.setAutoOpenKeyboardOnTvInput(action.enabled)
+                PreferenceSideEffect.CLOSE_ADB -> adb.resetAndClose()
+                PreferenceSideEffect.NONE -> Unit
             }
         }
 
     override suspend fun manageShortcut(action: ShortcutAction): Result<Unit> =
         withContext(ioDispatcher) {
-            try {
-                val repo = dataContainer.preferencesRepository
-                when (action) {
-                    is ShortcutAction.Add -> repo.addCustomShortcut(action.label, action.uri)
-                    is ShortcutAction.Update -> repo.updateCustomShortcut(action.id, action.label, action.uri)
-                    is ShortcutAction.Delete -> repo.removeCustomShortcut(action.id)
-                    is ShortcutAction.PinToTop -> {
-                        repo.pinShortcutToTop(action.id)
-                        emitMessage("Pinned to top of Quick Apps & Widget.")
-                    }
-                }
-                Result.success(Unit)
-            } catch (ex: IllegalArgumentException) {
-                Result.failure(ex)
+            PreferenceActionHandler.applyShortcutAction(dataContainer.preferencesRepository, action) {
+                emitMessage("Pinned to top of Quick Apps & Widget.")
             }
         }
 
@@ -577,6 +602,7 @@ class TvRemoteCoordinator(
     }
 
     private suspend fun dispatchWidgetCommand(command: suspend (TvRemoteSession) -> Boolean): Boolean {
+        wifiTransportMonitor.resumeMonitoring()
         val profile = resolveProfileForWidgetDispatch() ?: return false
         if (WidgetSnapshotMapper.isWifiBlocked(_state.value)) {
             pushCurrentWidgetSnapshot(forceWifiNeeded = true)
@@ -588,7 +614,7 @@ class TvRemoteCoordinator(
             return false
         }
         val result = command(target)
-        afterWidgetDispatch()
+        afterWidgetDispatch(WIDGET_IDLE_DISCONNECT_TIMEOUT_MS)
         return result
     }
 
@@ -607,9 +633,29 @@ class TvRemoteCoordinator(
         return _state.value.profile
     }
 
-    private suspend fun afterWidgetDispatch() {
-        if (uiObserverCount.get() == 0) sessionPool.scheduleIdleDisconnect(IDLE_DISCONNECT_TIMEOUT_MS)
+    private suspend fun afterWidgetDispatch(idleTimeoutMs: Long = WIDGET_IDLE_DISCONNECT_TIMEOUT_MS) {
+        if (uiObserverCount.get() == 0) sessionPool.scheduleIdleDisconnect(idleTimeoutMs)
         pushCurrentWidgetSnapshot()
+    }
+
+    private fun handleSessionStateChanged(next: RemoteSessionState) {
+        _state.update { it.copy(sessionState = next) }
+        val isSecondRetry = next is RemoteSessionState.Reconnecting && next.attempt == DHCP_RECOVERY_TRIGGER_ATTEMPT
+        val canScanWifi = uiObserverCount.get() > 0 && _state.value.networkRoute is NetworkRouteState.WifiAvailable
+        if (isSecondRetry && canScanWifi) {
+            scope.launch { attemptDhcpDriftRecovery() }
+        }
+    }
+
+    private suspend fun attemptDhcpDriftRecovery() {
+        val profile = _state.value.profile ?: return
+        if (!profile.staticIpOverride.isNullOrBlank()) return
+        val identity = identityProvider.getOrCreate() ?: return
+        val verifiedNewIp = dhcpDriftRecovery.findVerifiedDriftedIp(profile, identity) ?: return
+        if (_state.value.profile?.id == profile.id) {
+            dataContainer.tvProfileRepository.updateCachedIp(verifiedNewIp)
+            emitMessage("TV IP updated to $verifiedNewIp (certificate verified).")
+        }
     }
 
     private suspend fun runSmartWakeAndPower(profile: PairedTvProfile): Boolean {
@@ -628,7 +674,7 @@ class TvRemoteCoordinator(
             handleSmartWakeResult(result, profile)
         } finally {
             _state.update { it.copy(isSmartWaking = false) }
-            afterWidgetDispatch()
+            afterWidgetDispatch(WIDGET_IDLE_DISCONNECT_TIMEOUT_MS)
         }
     }
 
@@ -669,9 +715,12 @@ class TvRemoteCoordinator(
 
     companion object {
         const val IDLE_DISCONNECT_TIMEOUT_MS: Long = 90_000L
+        const val WIDGET_IDLE_DISCONNECT_TIMEOUT_MS: Long = 25_000L
+        const val WIDGET_POWER_OFF_IDLE_TIMEOUT_MS: Long = 2_000L
         const val WIDGET_FAST_CONNECT_TIMEOUT_MS: Long = 2_500L
         const val SMART_WAKE_POLL_INTERVAL_MS: Long = 500L
         const val SMART_WAKE_MAX_WAIT_MS: Long = 10_000L
+        private const val DHCP_RECOVERY_TRIGGER_ATTEMPT: Int = 2
         private const val EVENT_BUFFER_CAPACITY: Int = 16
         private const val MS_PER_SECOND: Long = 1_000L
     }

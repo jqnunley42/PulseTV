@@ -53,6 +53,24 @@ import com.pulsetv.core.data.UserPreferences
 import com.pulsetv.core.protocol.TvKeyCodes
 import androidx.glance.color.ColorProvider as dayNightColorProvider
 
+/** Responsive layout tiers selected from the host launcher's allocated [DpSize]. */
+internal enum class WidgetLayoutTier {
+    COMPACT_DPAD,
+    TALL_COMPACT_DPAD,
+    STANDARD,
+    EXPANDED
+}
+
+/** Pure layout tier resolver mapping widget dimensions (`2x2`, `2x3`, `4x2`, `4x4`) to [WidgetLayoutTier]. */
+internal fun resolveWidgetLayoutTier(size: DpSize): WidgetLayoutTier =
+    when {
+        size.width >= PulseTvGlanceWidget.EXPANDED_SIZE.width &&
+            size.height >= PulseTvGlanceWidget.EXPANDED_SIZE.height -> WidgetLayoutTier.EXPANDED
+        size.width >= PulseTvGlanceWidget.STANDARD_SIZE.width -> WidgetLayoutTier.STANDARD
+        size.height >= PulseTvGlanceWidget.TALL_COMPACT_SIZE.height -> WidgetLayoutTier.TALL_COMPACT_DPAD
+        else -> WidgetLayoutTier.COMPACT_DPAD
+    }
+
 /**
  * Responsive, Material You theme-aware home-screen remote widget backed by persisted
  * [WidgetSnapshot] state in [PreferencesGlanceStateDefinition].
@@ -62,7 +80,7 @@ class PulseTvGlanceWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode =
         SizeMode.Responsive(
-            setOf(COMPACT_SIZE, STANDARD_SIZE, EXPANDED_SIZE)
+            setOf(COMPACT_SIZE, TALL_COMPACT_SIZE, STANDARD_SIZE, EXPANDED_SIZE)
         )
 
     override suspend fun provideGlance(
@@ -82,9 +100,10 @@ class PulseTvGlanceWidget : GlanceAppWidget() {
     }
 
     companion object {
-        val COMPACT_SIZE: DpSize = DpSize(110.dp, 110.dp)
-        val STANDARD_SIZE: DpSize = DpSize(250.dp, 130.dp)
-        val EXPANDED_SIZE: DpSize = DpSize(250.dp, 240.dp)
+        val COMPACT_SIZE: DpSize = DpSize(96.dp, 96.dp)
+        val TALL_COMPACT_SIZE: DpSize = DpSize(96.dp, 215.dp)
+        val STANDARD_SIZE: DpSize = DpSize(240.dp, 96.dp)
+        val EXPANDED_SIZE: DpSize = DpSize(240.dp, 235.dp)
     }
 }
 
@@ -118,6 +137,13 @@ private fun PulseTvWidgetRoot(snapshot: WidgetSnapshot) {
     val size = LocalSize.current
     val context = LocalContext.current
     val containerColor = resolveSurfaceColor(context, snapshot.opacityPercent)
+    val tier = resolveWidgetLayoutTier(size)
+    val outerPadding =
+        if (tier == WidgetLayoutTier.COMPACT_DPAD || tier == WidgetLayoutTier.TALL_COMPACT_DPAD) {
+            8.dp
+        } else {
+            10.dp
+        }
 
     Column(
         modifier =
@@ -125,79 +151,175 @@ private fun PulseTvWidgetRoot(snapshot: WidgetSnapshot) {
                 .fillMaxSize()
                 .cornerRadius(26.dp)
                 .background(containerColor)
-                .padding(10.dp),
+                .padding(outerPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        when {
-            size.width >= PulseTvGlanceWidget.EXPANDED_SIZE.width &&
-                size.height >= PulseTvGlanceWidget.EXPANDED_SIZE.height -> ExpandedWidgetContent(snapshot)
-            size.width >= PulseTvGlanceWidget.STANDARD_SIZE.width &&
-                size.height >= PulseTvGlanceWidget.STANDARD_SIZE.height -> StandardWidgetContent(snapshot)
-            else -> CompactWidgetContent(snapshot)
+        when (tier) {
+            WidgetLayoutTier.EXPANDED -> ExpandedWidgetContent(snapshot)
+            WidgetLayoutTier.STANDARD -> StandardWidgetContent(snapshot)
+            WidgetLayoutTier.TALL_COMPACT_DPAD -> TallCompactDPadWidgetContent(snapshot)
+            WidgetLayoutTier.COMPACT_DPAD -> CompactDPadWidgetContent(snapshot)
         }
     }
 }
 
+/**
+ * `2x2` compact footprint matching the right half of the `4x2` widget: preserves the full 5-way
+ * Directional D-Pad + OK cross with Power at top-left and Mute / Back / Home in the remaining corners.
+ */
 @Composable
-private fun CompactWidgetContent(snapshot: WidgetSnapshot) {
+private fun CompactDPadWidgetContent(snapshot: WidgetSnapshot) {
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        CompactWidgetHeader(snapshot = snapshot)
+        Spacer(modifier = GlanceModifier.height(4.dp))
+        CompactDPadWithPowerMatrix(
+            snapshot = snapshot,
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+        )
+    }
+}
+
+/**
+ * `2x3` narrow vertical footprint: full 3x3 Directional D-Pad + Power matrix plus a bottom
+ * Volume / Play-Pause bar so stretching vertically adds volume control in 2 columns.
+ */
+@Composable
+private fun TallCompactDPadWidgetContent(snapshot: WidgetSnapshot) {
     val context = LocalContext.current
     Column(modifier = GlanceModifier.fillMaxSize()) {
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().padding(bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StatusDot(snapshot = snapshot)
-            Spacer(modifier = GlanceModifier.width(4.dp))
-            Text(
-                text = if (snapshot.needsWifi) context.getString(R.string.widget_wifi_needed) else snapshot.tvName,
-                style =
-                    TextStyle(
-                        color = GlanceTheme.colors.onSurface,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                maxLines = 1,
-                modifier = GlanceModifier.defaultWeight()
-            )
-            WidgetIconButton(
-                iconRes = R.drawable.ic_widget_open_app,
-                contentDescription = context.getString(R.string.widget_cd_open_app),
-                onClick = actionStartActivity<MainActivity>(),
-                modifier = GlanceModifier.size(26.dp),
-                iconSize = 14.dp,
-                cornerRadiusDp = 13.dp
-            )
+        CompactWidgetHeader(snapshot = snapshot)
+        Spacer(modifier = GlanceModifier.height(5.dp))
+        CompactDPadWithPowerMatrix(
+            snapshot = snapshot,
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+        )
+        Spacer(modifier = GlanceModifier.height(5.dp))
+        CompactKeyRow(
+            firstIcon = R.drawable.ic_widget_volume_down,
+            firstDesc = context.getString(R.string.widget_cd_volume_down),
+            firstAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_DOWN),
+            firstTint = GlanceTheme.colors.onSurface,
+            secondIcon = R.drawable.ic_widget_play_pause,
+            secondDesc = context.getString(R.string.widget_cd_play_pause),
+            secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.MEDIA_PLAY_PAUSE),
+            secondTint = GlanceTheme.colors.onSurface,
+            thirdIcon = R.drawable.ic_widget_volume_up,
+            thirdDesc = context.getString(R.string.widget_cd_volume_up),
+            thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_UP),
+            modifier = GlanceModifier.fillMaxWidth().height(40.dp)
+        )
+    }
+}
+
+@Composable
+private fun CompactWidgetHeader(snapshot: WidgetSnapshot) {
+    val context = LocalContext.current
+    val headerLabel =
+        if (snapshot.needsWifi) {
+            context.getString(R.string.widget_wifi_needed)
+        } else {
+            snapshot.tvName.ifBlank { context.getString(R.string.widget_default_tv_name) }
         }
+    Row(
+        modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>()),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StatusDot(snapshot = snapshot)
+        Spacer(modifier = GlanceModifier.width(4.dp))
+        Text(
+            text = headerLabel,
+            style =
+                TextStyle(
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+            maxLines = 1,
+            modifier = GlanceModifier.defaultWeight()
+        )
+        Spacer(modifier = GlanceModifier.width(4.dp))
+        WidgetIconButton(
+            iconRes = R.drawable.ic_widget_open_app,
+            contentDescription = context.getString(R.string.widget_cd_open_app),
+            onClick = actionStartActivity<MainActivity>(),
+            modifier = GlanceModifier.size(24.dp),
+            iconSize = 13.dp,
+            cornerRadiusDp = 12.dp
+        )
+    }
+}
+
+@Composable
+private fun CompactDPadWithPowerMatrix(
+    snapshot: WidgetSnapshot,
+    modifier: GlanceModifier = GlanceModifier
+) {
+    val context = LocalContext.current
+    Column(modifier = modifier) {
         CompactKeyRow(
             firstIcon = R.drawable.ic_widget_power,
             firstDesc = context.getString(R.string.widget_cd_power),
             firstAction = PulseTvWidgetActionCallback.powerAction(),
             firstTint = GlanceTheme.colors.onErrorContainer,
             firstBackground = GlanceTheme.colors.errorContainer,
-            secondIcon = R.drawable.ic_widget_volume_off,
-            secondDesc = context.getString(R.string.widget_cd_mute),
-            secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_MUTE),
-            secondTint = if (snapshot.isMuted) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
-            secondBackground =
+            secondIcon = R.drawable.ic_widget_arrow_up,
+            secondDesc = context.getString(R.string.widget_cd_dpad_up),
+            secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.DPAD_UP),
+            secondTint = GlanceTheme.colors.onSurface,
+            thirdIcon = R.drawable.ic_widget_volume_off,
+            thirdDesc = context.getString(R.string.widget_cd_mute),
+            thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_MUTE),
+            thirdTint =
+                if (snapshot.isMuted) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
+            thirdBackground =
                 if (snapshot.isMuted) GlanceTheme.colors.primaryContainer else GlanceTheme.colors.surfaceVariant,
-            thirdIcon = R.drawable.ic_widget_volume_up,
-            thirdDesc = context.getString(R.string.widget_cd_volume_up),
-            thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_UP),
             modifier = GlanceModifier.fillMaxWidth().defaultWeight()
         )
+        Spacer(modifier = GlanceModifier.height(4.dp))
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WidgetIconButton(
+                iconRes = R.drawable.ic_widget_arrow_left,
+                contentDescription = context.getString(R.string.widget_cd_dpad_left),
+                onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.DPAD_LEFT),
+                iconSize = 18.dp,
+                cornerRadiusDp = 13.dp,
+                modifier = GlanceModifier.defaultWeight().fillMaxHeight()
+            )
+            Spacer(modifier = GlanceModifier.width(4.dp))
+            WidgetTextButton(
+                label = context.getString(R.string.widget_ok),
+                onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.DPAD_CENTER),
+                backgroundColor = GlanceTheme.colors.primary,
+                contentColor = GlanceTheme.colors.onPrimary,
+                cornerRadiusDp = 14.dp,
+                modifier = GlanceModifier.defaultWeight().fillMaxHeight()
+            )
+            Spacer(modifier = GlanceModifier.width(4.dp))
+            WidgetIconButton(
+                iconRes = R.drawable.ic_widget_arrow_right,
+                contentDescription = context.getString(R.string.widget_cd_dpad_right),
+                onClick = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.DPAD_RIGHT),
+                iconSize = 18.dp,
+                cornerRadiusDp = 13.dp,
+                modifier = GlanceModifier.defaultWeight().fillMaxHeight()
+            )
+        }
         Spacer(modifier = GlanceModifier.height(4.dp))
         CompactKeyRow(
             firstIcon = R.drawable.ic_widget_back,
             firstDesc = context.getString(R.string.widget_cd_back),
             firstAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.BACK),
             firstTint = GlanceTheme.colors.onSurface,
-            secondIcon = R.drawable.ic_widget_home,
-            secondDesc = context.getString(R.string.widget_cd_home),
-            secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.HOME),
+            secondIcon = R.drawable.ic_widget_arrow_down,
+            secondDesc = context.getString(R.string.widget_cd_dpad_down),
+            secondAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.DPAD_DOWN),
             secondTint = GlanceTheme.colors.onSurface,
-            thirdIcon = R.drawable.ic_widget_volume_down,
-            thirdDesc = context.getString(R.string.widget_cd_volume_down),
-            thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.VOLUME_DOWN),
+            thirdIcon = R.drawable.ic_widget_home,
+            thirdDesc = context.getString(R.string.widget_cd_home),
+            thirdAction = PulseTvWidgetActionCallback.keyAction(TvKeyCodes.HOME),
             modifier = GlanceModifier.fillMaxWidth().defaultWeight()
         )
     }
@@ -629,7 +751,9 @@ private fun CompactKeyRow(
     thirdAction: Action,
     modifier: GlanceModifier = GlanceModifier,
     firstBackground: ColorProvider = GlanceTheme.colors.surfaceVariant,
-    secondBackground: ColorProvider = GlanceTheme.colors.surfaceVariant
+    secondBackground: ColorProvider = GlanceTheme.colors.surfaceVariant,
+    thirdTint: ColorProvider = GlanceTheme.colors.onSurface,
+    thirdBackground: ColorProvider = GlanceTheme.colors.surfaceVariant
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         WidgetIconButton(
@@ -658,6 +782,8 @@ private fun CompactKeyRow(
             iconRes = thirdIcon,
             contentDescription = thirdDesc,
             onClick = thirdAction,
+            backgroundColor = thirdBackground,
+            tintColor = thirdTint,
             iconSize = 18.dp,
             cornerRadiusDp = 12.dp,
             modifier = GlanceModifier.defaultWeight().fillMaxHeight()

@@ -1,5 +1,6 @@
 package com.pulsetv.app.ui.screens
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.pulsetv.app.coordinator.AdbAction
 import com.pulsetv.app.coordinator.QuickRoutine
@@ -29,6 +31,8 @@ import com.pulsetv.app.coordinator.ShortcutAction
 import com.pulsetv.app.ui.AdvancedControlCatalog
 import com.pulsetv.app.ui.KeyButtonSpec
 import com.pulsetv.app.ui.RemoteUiState
+import com.pulsetv.app.ui.components.LocalHapticsEnabled
+import com.pulsetv.app.ui.components.performPulseHaptic
 import com.pulsetv.core.protocol.KeyDirection
 import com.pulsetv.core.protocol.TvKeyCodes
 
@@ -61,6 +65,20 @@ fun AdvancedControlsScreen(
     onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val hapticSendKey: (Int, KeyDirection) -> Unit = { code, dir ->
+        view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+        onSendKey(code, dir)
+    }
+    val hapticSendWol: () -> Unit = {
+        view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+        onSendWol()
+    }
+    val hapticLaunchApp: (String) -> Unit = { uri ->
+        view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+        onLaunchAppLink(uri)
+    }
     val query = uiState.advancedSearchQuery
     val systemItems = AdvancedControlCatalog.filterButtons(AdvancedControlCatalog.systemControls, query)
     val inputItems = AdvancedControlCatalog.filterButtons(AdvancedControlCatalog.directInputs, query)
@@ -85,17 +103,17 @@ fun AdvancedControlsScreen(
         if (AdvancedControlCatalog.matchesQuery(query, "Smart Routines Pause Mute Resume Skip Intro 30s", "Routine")) {
             SmartRoutinesSection(onRunRoutine = onRunRoutine)
         }
-        KeyButtonSection(title = "TCL / System Controls", items = systemItems, onSendKey = onSendKey)
-        KeyButtonSection(title = "Direct Inputs", items = inputItems, onSendKey = onSendKey)
-        KeyButtonSection(title = "Media Transport", items = mediaItems, onSendKey = onSendKey)
+        KeyButtonSection(title = "TCL / System Controls", items = systemItems, onSendKey = hapticSendKey)
+        KeyButtonSection(title = "Direct Inputs", items = inputItems, onSendKey = hapticSendKey)
+        KeyButtonSection(title = "Media Transport", items = mediaItems, onSendKey = hapticSendKey)
         if (numberItems.isNotEmpty() || channelItems.isNotEmpty() || colorItems.isNotEmpty()) {
-            NumbersChannelsColorsSection(numberItems, channelItems, colorItems, onSendKey)
+            NumbersChannelsColorsSection(numberItems, channelItems, colorItems, hapticSendKey)
         }
         if (filteredApps.isNotEmpty() || query.isBlank()) {
             QuickAppsSection(
                 shortcuts = filteredApps,
                 editorError = uiState.shortcutEditorError,
-                onLaunchAppLink = onLaunchAppLink,
+                onLaunchAppLink = hapticLaunchApp,
                 onManageShortcut = onManageShortcut,
                 onClearShortcutError = onClearShortcutError
             )
@@ -104,8 +122,8 @@ fun AdvancedControlsScreen(
             uiState = uiState,
             query = query,
             powerItems = powerItems,
-            onSendKey = onSendKey,
-            onSendWol = onSendWol,
+            onSendKey = hapticSendKey,
+            onSendWol = hapticSendWol,
             onSendText = onSendText,
             onRawKeycodeChange = onRawKeycodeChange,
             onSendRawKeycode = onSendRawKeycode,

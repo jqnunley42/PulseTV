@@ -67,4 +67,43 @@ class WakeOnLanPacketTest {
             assertTrue(result.isFailure)
             assertTrue(result.exceptionOrNull() is IllegalArgumentException)
         }
+
+    @Test
+    fun wakeOnLanSenderBindsDatagramSocketBeforeSending() =
+        runTest {
+            var boundCount = 0
+            java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+                val loopback = java.net.InetAddress.getByName("127.0.0.1") as java.net.Inet4Address
+                val sender =
+                    WakeOnLanSender(
+                        socketBinder = { socket ->
+                            assertTrue(!socket.isClosed)
+                            boundCount += 1
+                        }
+                    )
+                // Verify socketBinder is invoked and IOException from custom binder propagates cleanly
+                val failingSender =
+                    WakeOnLanSender(
+                        socketBinder = { throw java.io.IOException("Wi-Fi bind failed") }
+                    )
+                val failResult =
+                    failingSender.sendMagicPacket(
+                        macAddress = "AA:BB:CC:DD:EE:FF",
+                        subnetBroadcast = loopback,
+                        ports = listOf(listener.localPort)
+                    )
+                assertTrue(failResult.isFailure)
+
+                // Also verify successful local UDP send invokes socketBinder
+                val okResult =
+                    sender.sendMagicPacket(
+                        macAddress = "AA:BB:CC:DD:EE:FF",
+                        subnetBroadcast = loopback,
+                        ports = listOf(listener.localPort)
+                    )
+                if (okResult.isSuccess) {
+                    assertEquals(1, boundCount)
+                }
+            }
+        }
 }

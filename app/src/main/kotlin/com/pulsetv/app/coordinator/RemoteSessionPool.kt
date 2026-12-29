@@ -1,6 +1,7 @@
 package com.pulsetv.app.coordinator
 
 import android.os.Build
+import com.pulsetv.app.BuildConfig
 import com.pulsetv.core.data.PairedTvProfile
 import com.pulsetv.core.network.WifiTransportMonitor
 import com.pulsetv.core.protocol.ClientIdentity
@@ -82,7 +83,8 @@ internal class RemoteSessionPool(
         timeoutMs: Long
     ): TvRemoteSession? {
         val session = prepareOrReuse(profile) ?: return null
-        val ok = withTimeoutOrNull(timeoutMs) { session.connectOnce() } ?: false
+        val keepAutoLoop = !isUiBackgrounded()
+        val ok = withTimeoutOrNull(timeoutMs) { session.connectOnce(autoLoop = keepAutoLoop) } ?: false
         return session.takeIf { ok && it.state.value == RemoteSessionState.Ready }
     }
 
@@ -127,6 +129,7 @@ internal class RemoteSessionPool(
                     expectedServerPin =
                         ServerCertificatePin.fromHex(profile.pinnedCertSha256Hex, profile.pinnedSpkiSha256Hex),
                     enableIme = enableIme,
+                    appVersion = BuildConfig.VERSION_NAME,
                     deviceModel = Build.MODEL.orEmpty().ifBlank { "Pixel" },
                     deviceVendor = Build.MANUFACTURER.orEmpty().ifBlank { "Google" }
                 )

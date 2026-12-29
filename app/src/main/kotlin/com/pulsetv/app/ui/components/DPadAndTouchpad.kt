@@ -530,29 +530,45 @@ private fun Modifier.touchpadGestures(
     }.pointerInput(thresholdPx) {
         var accumX = 0f
         var accumY = 0f
+        var lastEventMs = 0L
         detectDragGestures(
             onDragStart = {
                 accumX = 0f
                 accumY = 0f
+                lastEventMs = 0L
             },
             onDragEnd = {
                 accumX = 0f
                 accumY = 0f
+                lastEventMs = 0L
             },
             onDragCancel = {
                 accumX = 0f
                 accumY = 0f
+                lastEventMs = 0L
             },
             onDrag = { change, dragAmount ->
                 change.consume()
+                val dtMs =
+                    if (lastEventMs > 0L) (change.uptimeMillis - lastEventMs).coerceAtLeast(1L) else 16L
+                lastEventMs = change.uptimeMillis
+                val speedPxPerMs = hypot(dragAmount.x.toDouble(), dragAmount.y.toDouble()).toFloat() / dtMs
                 accumX += dragAmount.x
                 accumY += dragAmount.y
-                val keyCode =
-                    dispatchSwipeStep(accumX, accumY, thresholdPx, view, hapticsEnabled, currentOnSendKey)
-                if (keyCode != null) {
-                    currentOnPulse(keyCode)
-                    accumX = 0f
-                    accumY = 0f
+                val outcome =
+                    dispatchSwipeSteps(
+                        dx = accumX,
+                        dy = accumY,
+                        baseThresholdPx = thresholdPx,
+                        speedPxPerMs = speedPxPerMs,
+                        view = view,
+                        hapticsEnabled = hapticsEnabled,
+                        onSendKey = currentOnSendKey
+                    )
+                if (outcome != null) {
+                    currentOnPulse(outcome.keyCode)
+                    accumX = outcome.remX
+                    accumY = outcome.remY
                 }
             }
         )
@@ -846,23 +862,74 @@ private fun sectorStartAngle(keyCode: Int?): Float? =
         else -> null
     }
 
-private fun dispatchSwipeStep(
+internal data class TouchpadStepOutcome(
+    val keyCode: Int,
+    val steps: Int,
+    val remX: Float,
+    val remY: Float
+)
+
+private const val FLICK_SPEED_PX_PER_MS: Float = 1.35f
+private const val FAST_FLICK_SPEED_PX_PER_MS: Float = 2.4f
+private const val FLICK_THRESHOLD_SCALE: Float = 0.72f
+private const val FAST_FLICK_THRESHOLD_SCALE: Float = 0.56f
+private const val MAX_STEPS_SLOW: Int = 1
+private const val MAX_STEPS_FLICK: Int = 2
+private const val MAX_STEPS_FAST_FLICK: Int = 3
+
+internal fun computeTouchpadStepOutcome(
     dx: Float,
     dy: Float,
-    thresholdPx: Float,
+    baseThresholdPx: Float,
+    speedPxPerMs: Float
+): TouchpadStepOutcome? {
+    if (baseThresholdPx <= 0f) return null
+    val scale =
+        when {
+            speedPxPerMs >= FAST_FLICK_SPEED_PX_PER_MS -> FAST_FLICK_THRESHOLD_SCALE
+            speedPxPerMs >= FLICK_SPEED_PX_PER_MS -> FLICK_THRESHOLD_SCALE
+            else -> 1f
+        }
+    val maxBurst =
+        when {
+            speedPxPerMs >= FAST_FLICK_SPEED_PX_PER_MS -> MAX_STEPS_FAST_FLICK
+            speedPxPerMs >= FLICK_SPEED_PX_PER_MS -> MAX_STEPS_FLICK
+            else -> MAX_STEPS_SLOW
+        }
+    val effectiveThreshold = baseThresholdPx * scale
+    val horizontalDominant = abs(dx) >= abs(dy)
+    val dominantDelta = if (horizontalDominant) dx else dy
+    if (abs(dominantDelta) < effectiveThreshold) return null
+
+    val rawSteps = (abs(dominantDelta) / effectiveThreshold).toInt().coerceIn(1, maxBurst)
+    val consumed = rawSteps * effectiveThreshold * if (dominantDelta >= 0f) 1f else -1f
+    val keyCode =
+        when {
+            horizontalDominant && dx >= 0f -> TvKeyCodes.DPAD_RIGHT
+            horizontalDominant -> TvKeyCodes.DPAD_LEFT
+            dy >= 0f -> TvKeyCodes.DPAD_DOWN
+            else -> TvKeyCodes.DPAD_UP
+        }
+    return if (horizontalDominant) {
+        TouchpadStepOutcome(keyCode = keyCode, steps = rawSteps, remX = dx - consumed, remY = 0f)
+    } else {
+        TouchpadStepOutcome(keyCode = keyCode, steps = rawSteps, remX = 0f, remY = dy - consumed)
+    }
+}
+
+private fun dispatchSwipeSteps(
+    dx: Float,
+    dy: Float,
+    baseThresholdPx: Float,
+    speedPxPerMs: Float,
     view: View,
     hapticsEnabled: Boolean,
     onSendKey: (Int, KeyDirection) -> Unit
-): Int? {
-    val keyCode =
-        when {
-            abs(dx) >= abs(dy) && dx >= thresholdPx -> TvKeyCodes.DPAD_RIGHT
-            abs(dx) >= abs(dy) && dx <= -thresholdPx -> TvKeyCodes.DPAD_LEFT
-            abs(dy) > abs(dx) && dy >= thresholdPx -> TvKeyCodes.DPAD_DOWN
-            abs(dy) > abs(dx) && dy <= -thresholdPx -> TvKeyCodes.DPAD_UP
-            else -> return null
-        }
+): TouchpadStepOutcome? {
+    val outcome = computeTouchpadStepOutcome(dx, dy, baseThresholdPx, speedPxPerMs) ?: return null
     view.performPulseHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
-    onSendKey(keyCode, KeyDirection.SHORT)
-    return keyCode
+    repeat(outcome.steps) {
+        onSendKey(outcome.keyCode, KeyDirection.SHORT)
+    }
+    return outcome
 }

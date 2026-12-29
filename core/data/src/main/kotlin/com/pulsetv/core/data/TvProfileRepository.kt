@@ -110,6 +110,25 @@ class TvProfileRepository(
         updateExisting { current -> current.copy(displayName = normalized) }
     }
 
+    /** Replaces all persisted paired TV profiles atomically from a verified portable backup. */
+    suspend fun replaceAllProfiles(
+        profiles: List<PairedTvProfile>,
+        activeProfileId: String?
+    ): PairedTvProfile? =
+        writeMutex.withLock {
+            val distinct = profiles.distinctBy { it.id }
+            if (distinct.isEmpty()) {
+                store.remove(StorageKeys.ENCRYPTED_TV_PROFILE)
+                store.remove(StorageKeys.ENCRYPTED_TV_PROFILES)
+                null
+            } else {
+                val active = distinct.firstOrNull { it.id == activeProfileId } ?: distinct.first()
+                saveActiveProfileLocked(active)
+                saveProfilesListLocked(distinct)
+                active
+            }
+        }
+
     /** Removes all persisted paired TV profiles. */
     suspend fun clearProfile() {
         writeMutex.withLock {

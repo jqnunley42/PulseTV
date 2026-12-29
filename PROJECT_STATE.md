@@ -130,4 +130,26 @@
   - Settings toggles for Keep Screen Awake, Tactile Haptics, Right-Side Unfolded Remote, and Auto-Open Keyboard.
 - **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`111/111` unit tests passing, `zipalign -c -P 16 4` OK, `BouncyCastleProvider` count `0`, `Log.v/d/i` count `0`).
 
+## v1.1.0 Release — Seamless In-Place Updates, Battery Efficiency, 2x2 D-Pad Widget & Audit Fixes
+
+- **Seamless In-Place Updates & Pairing Portability:**
+  - Generated persistent 4096-bit RSA PKCS#12 release signing keystore in `/dev/shm` and configured `SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD` on `jqnunley42/PulseTV` (zero keystore files committed).
+  - Bumped `versionName = "1.1.0"`, added monotonic `versionCode = 11000 + GITHUB_RUN_NUMBER`, and exposed `BuildConfig.GIT_SHA`.
+  - Built zero-permission 1-tap HTTPS GitHub Release Update Checker (`ReleaseUpdateChecker.kt`, `SettingsUpdateAndBackupSection.kt`) opening verified `https://github.com/jqnunley42/PulseTV/releases/download/...` APK URLs via `Intent.ACTION_VIEW`.
+  - Built passphrase-encrypted `.pulsetv` Pairing & Settings Backup/Restore (`PortableBackupCodec.kt`, `PortableBackupCoordinator.kt`) using `PBKDF2WithHmacSHA256` (`210,000` iterations) + `AES-256-GCM` over zero-permission Android SAF so clean installs and new phones restore live TV pairing without re-pairing on the TV.
+- **6 Zero-Tradeoff Battery & 1 Hz LTPO Optimizations:**
+  - `WifiTransportMonitor.kt`: dynamic `suspendMonitoring()` / `resumeMonitoring()` unregistering background `NetworkCallback`s when idle (plus audit hardening clearing stale handles & guarding late callbacks).
+  - `PulseTvWidgetSynchronizer.kt`: `WidgetSnapshot` JSON deduplication skipping unchanged DataStore writes and AppWidgetManager IPC.
+  - `TvRemoteCoordinator.kt`: tiered idle timeouts (`90s` UI minimize, `25s` widget burst, `2s` widget power-off when TV awake).
+  - `TvRemoteSession.kt` & `RemoteModels.kt`: 8-attempt cap into `RemoteSessionState.StandbyOffline` (halting offline SYN bursts and enabling 1 Hz LTPO OLED idle, waking in `0 ms` on tap) + deadline-based `runWatchdogLoop` + `15s` `SO_TIMEOUT`.
+  - `ExtraControlsController.kt`: minute-boundary sleep timer ticks (1s only in final 60s while UI active).
+- **Widget, Network & UX Improvements:**
+  - `PulseTvGlanceWidget.kt` & `pulse_tv_widget_info.xml`: lowered minimum resize footprint to `96dp x 96dp` and added **Compact D-Pad (`2x2`)** (full 5-way Directional/OK cross + Power + Mute/Back/Home) and **Tall Compact (`2x3`)** (+ `Vol- / Play / Vol+`) modes.
+  - `WakeOnLanSender.kt` & `PulseTvApplication.kt`: explicit Wi-Fi `Network.bindSocket(DatagramSocket)` for WoL UDP packets.
+  - `TvRemoteCoordinator.kt` & `DhcpDriftRecoveryHelper.kt`: transparent cold fast-connect for `START_LONG` holds (with finger-release guard) & `sendText`, plus TOFU-verified DHCP IP-drift auto-recovery.
+  - `DPadAndTouchpad.kt`, `AdvancedControlsScreen.kt`, `QuickDeckCards.kt`, `shortcuts.xml`, `MainActivity.kt`: velocity-accelerated touchpad flicks, universal Advanced/Quick Deck haptics, and static launcher icon shortcuts (Power, Touchpad, TV Keyboard).
+  - `.github/workflows/build-apk.yml`: refreshed all 6 SHA-pinned Actions to live-verified Node 24 commit SHAs.
+- **Verification result:** `./gradlew ktlintCheck detekt :core:protocol:test :core:adb:test testDebugUnitTest lintDebug assembleRelease --stacktrace` exited `0` (`124/124` unit tests passing, `0` failed, `0` skipped; `ktlintCheck` PASS; `detekt` `0` issues; `lintDebug` `0` errors; `zipalign -c -P 16 4` OK; `BC_PROVIDER_REFS=0`; `LOG_VDI_CALLS=0`).
+
+
 

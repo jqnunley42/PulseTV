@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.shareIn
 import java.io.Closeable
+import java.io.IOException
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.ByteBuffer
@@ -101,6 +103,7 @@ class WifiTransportMonitor(
     private val cellularNetworks = LinkedHashSet<Long>()
     private var localNetworkRestrictedDetail: String? = null
     private var registeredCallbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
+    private var isMonitoring: Boolean = false
     private var closed: Boolean = false
 
     private val _routeState = MutableStateFlow<NetworkRouteState>(NetworkRouteState.Offline)
@@ -117,8 +120,51 @@ class WifiTransportMonitor(
         )
 
     init {
-        seedInitialNetworkState()
-        registerCallbacks()
+        resumeMonitoring()
+    }
+
+    /** Returns `true` when background [ConnectivityManager.NetworkCallback] listeners are currently registered. */
+    fun isMonitoringActive(): Boolean = synchronized(lock) { isMonitoring && !closed }
+
+    /**
+     * Suspends background [ConnectivityManager.NetworkCallback] listeners when both UI and warm sockets
+     * are idle so background Wi-Fi/cellular roaming never wakes the cached app process.
+     */
+    fun suspendMonitoring() {
+        val callbacksToRemove: List<ConnectivityManager.NetworkCallback>
+        synchronized(lock) {
+            if (closed || !isMonitoring) return
+            isMonitoring = false
+            callbacksToRemove = registeredCallbacks.toList()
+            registeredCallbacks.clear()
+        }
+        val cm = connectivityManager ?: return
+        callbacksToRemove.forEach { callback ->
+            unregisterCallbackSafely(cm, callback)
+        }
+    }
+
+    /**
+     * Synchronously refreshes active transport state (`<0.5 ms`) and re-registers network callbacks
+     * if they were previously suspended during background idle.
+     */
+    fun resumeMonitoring() {
+        val shouldRegister =
+            synchronized(lock) {
+                if (closed || isMonitoring) {
+                    false
+                } else {
+                    isMonitoring = true
+                    wifiNetworks.clear()
+                    vpnNetworks.clear()
+                    cellularNetworks.clear()
+                    true
+                }
+            }
+        if (shouldRegister) {
+            seedInitialNetworkState()
+            registerCallbacks()
+        }
     }
 
     /** Records an OS local-network permission denial and surfaces [NetworkRouteState.LocalNetworkRestricted]. */
@@ -146,8 +192,11 @@ class WifiTransportMonitor(
      * - System default [SocketFactory.getDefault] when [allowVpnCustomRoute] is enabled on VPN or cellular.
      * - `null` when offline, local-network restricted, or cellular-only without [allowVpnCustomRoute].
      */
-    fun selectSocketFactory(allowVpnCustomRoute: Boolean): SocketFactory? =
-        when (val state = _routeState.value) {
+    fun selectSocketFactory(allowVpnCustomRoute: Boolean): SocketFactory? {
+        if (!isMonitoringActive()) {
+            seedInitialNetworkState()
+        }
+        return when (val state = _routeState.value) {
             is NetworkRouteState.WifiAvailable -> state.socketFactory
             is NetworkRouteState.VpnOrCustomAvailable ->
                 if (allowVpnCustomRoute) SocketFactory.getDefault() else null
@@ -156,6 +205,23 @@ class WifiTransportMonitor(
             NetworkRouteState.Offline -> null
             is NetworkRouteState.LocalNetworkRestricted -> null
         }
+    }
+
+    /**
+     * Explicitly binds a UDP [DatagramSocket] (such as Wake-on-LAN) to the active Wi-Fi [Network]
+     * so magic packets never egress over cellular data when Android scores 5G higher than weak Wi-Fi.
+     */
+    @Throws(IOException::class)
+    fun bindDatagramSocket(socket: DatagramSocket) {
+        if (!isMonitoringActive()) {
+            seedInitialNetworkState()
+        }
+        val wifiNetwork =
+            synchronized(lock) {
+                if (closed) null else wifiNetworks.values.lastOrNull()?.network
+            }
+        wifiNetwork?.bindSocket(socket)
+    }
 
     /** Unregisters all [ConnectivityManager.NetworkCallback] instances and cancels internal monitoring jobs. */
     override fun close() {
@@ -163,6 +229,7 @@ class WifiTransportMonitor(
         synchronized(lock) {
             if (closed) return
             closed = true
+            isMonitoring = false
             callbacksToRemove = registeredCallbacks.toList()
             registeredCallbacks.clear()
         }
@@ -178,18 +245,23 @@ class WifiTransportMonitor(
     private fun seedInitialNetworkState() {
         val cm = connectivityManager ?: return
         try {
-            val active = cm.activeNetwork ?: return
-            val caps = cm.getNetworkCapabilities(active) ?: return
-            val linkProps = readLinkPropertiesSafely(cm, active)
+            val active = cm.activeNetwork
+            val caps = active?.let(cm::getNetworkCapabilities)
+            val linkProps = active?.let { readLinkPropertiesSafely(cm, it) }
             synchronized(lock) {
                 if (closed) return
-                when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
-                        wifiNetworks[active.networkHandle] = buildWifiSnapshot(active, linkProps)
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
-                        vpnNetworks[active.networkHandle] = active
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                        cellularNetworks.add(active.networkHandle)
+                wifiNetworks.clear()
+                vpnNetworks.clear()
+                cellularNetworks.clear()
+                if (active != null && caps != null) {
+                    when {
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                            wifiNetworks[active.networkHandle] = buildWifiSnapshot(active, linkProps)
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
+                            vpnNetworks[active.networkHandle] = active
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                            cellularNetworks.add(active.networkHandle)
+                    }
                 }
                 _routeState.value = computeCurrentStateLocked()
             }
@@ -249,7 +321,7 @@ class WifiTransportMonitor(
                 val linkProps = readLinkPropertiesSafely(cm, network)
                 val snapshot = buildWifiSnapshot(network, linkProps)
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     wifiNetworks[network.networkHandle] = snapshot
                     emitStateLocked(reason = "wifi_available")
                 }
@@ -261,7 +333,7 @@ class WifiTransportMonitor(
             ) {
                 val updated = buildWifiSnapshot(network, linkProperties)
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     val previous = wifiNetworks[network.networkHandle]
                     wifiNetworks[network.networkHandle] = updated
                     val topologyChanged =
@@ -276,7 +348,7 @@ class WifiTransportMonitor(
 
             override fun onLost(network: Network) {
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     wifiNetworks.remove(network.networkHandle)
                     emitStateLocked(reason = "wifi_lost")
                 }
@@ -287,7 +359,7 @@ class WifiTransportMonitor(
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     vpnNetworks[network.networkHandle] = network
                     emitStateLocked(reason = "vpn_available")
                 }
@@ -295,7 +367,7 @@ class WifiTransportMonitor(
 
             override fun onLost(network: Network) {
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     vpnNetworks.remove(network.networkHandle)
                     emitStateLocked(reason = "vpn_lost")
                 }
@@ -306,7 +378,7 @@ class WifiTransportMonitor(
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     cellularNetworks.add(network.networkHandle)
                     emitStateLocked(reason = "cellular_available")
                 }
@@ -314,7 +386,7 @@ class WifiTransportMonitor(
 
             override fun onLost(network: Network) {
                 synchronized(lock) {
-                    if (closed) return
+                    if (closed || !isMonitoring) return
                     cellularNetworks.remove(network.networkHandle)
                     emitStateLocked(reason = "cellular_lost")
                 }

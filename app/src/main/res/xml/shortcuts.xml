@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+  <shortcut
+    android:enabled="true"
+    android:icon="@drawable/ic_widget_power"
+    android:shortcutId="shortcut_power"
+    android:shortcutLongLabel="@string/shortcut_power_long"
+    android:shortcutShortLabel="@string/shortcut_power_short">
+    <intent
+      android:action="com.pulsetv.app.action.SHORTCUT_POWER"
+      android:targetClass="com.pulsetv.app.MainActivity"
+      android:targetPackage="com.pulsetv.app" />
+  </shortcut>
+  <shortcut
+    android:enabled="true"
+    android:icon="@drawable/ic_widget_open_app"
+    android:shortcutId="shortcut_touchpad"
+    android:shortcutLongLabel="@string/shortcut_touchpad_long"
+    android:shortcutShortLabel="@string/shortcut_touchpad_short">
+    <intent
+      android:action="com.pulsetv.app.action.SHORTCUT_TOUCHPAD"
+      android:targetClass="com.pulsetv.app.MainActivity"
+      android:targetPackage="com.pulsetv.app" />
+  </shortcut>
+  <shortcut
+    android:enabled="true"
+    android:icon="@drawable/ic_widget_input"
+    android:shortcutId="shortcut_keyboard"
+    android:shortcutLongLabel="@string/shortcut_keyboard_long"
+    android:shortcutShortLabel="@string/shortcut_keyboard_short">
+    <intent
+      android:action="com.pulsetv.app.action.SHORTCUT_KEYBOARD"
+      android:targetClass="com.pulsetv.app.MainActivity"
+      android:targetPackage="com.pulsetv.app" />
+  </shortcut>
+</shortcuts>
