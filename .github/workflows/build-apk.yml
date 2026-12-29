@@ -170,8 +170,12 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA::7}"
-          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=v${APP_VERSION}-${SHORT_SHA}" >> "$GITHUB_ENV"
+          VERSION_CODE=$((11000 + GITHUB_RUN_NUMBER))
+          {
+            echo "SHORT_SHA=${SHORT_SHA}"
+            echo "VERSION_CODE=${VERSION_CODE}"
+            echo "RELEASE_TAG=v${APP_VERSION}-${SHORT_SHA}"
+          } >> "$GITHUB_ENV"
 
       - name: Publish commit-tagged release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
@@ -212,7 +216,7 @@ jobs:
           body: |
             Rolling latest build from commit `${{ github.sha }}` (`${{ env.RELEASE_TAG }}`).
 
-            Signed with the persistent PulseTV release key (`versionCode = ${{ 11000 + github.run_number }}`) for seamless in-place Android upgrades without unpairing your TVs.
+            Signed with the persistent PulseTV release key (`versionCode = ${{ env.VERSION_CODE }}`) for seamless in-place Android upgrades without unpairing your TVs.
 
             Verify integrity with `sha256sum -c SHA256SUMS.txt`.
           files: |
